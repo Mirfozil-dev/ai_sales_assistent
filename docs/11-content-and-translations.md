@@ -1,0 +1,220 @@
+# 11. Черновики контента и переводов
+
+Статус: **черновик исполнителя**. Бизнес проверит и при необходимости поправит тексты в коде (`app/i18n/locales/{uz,ru,en,ar}.json` и таблицы переводов БД) позже. До проверки тексты считаются рабочими черновиками, а не юридически утверждёнными формулировками.
+
+Правила для всех строк:
+
+- ключи одинаковы во всех 4 локалях; плейсхолдеры `{...}` не переводятся и не теряются;
+- `EGP` выводится как валюта, обозначение «j» из меню не используется;
+- названия товаров и единиц — из `product_translations`, UI-кнопки — из JSON-словарей;
+- арабские строки полностью на арабском (без английских обрывков), RTL проверяется на реальных клиентах;
+- бизнес-факты (состав, аллергены, сроки хранения, часы работы, адрес самовывоза) в этих черновиках не выдумываются и будут добавлены из настроек админки и данных бизнеса (см. [09](09-open-questions.md) и [12](12-accounts-and-setup-checklist.md)).
+
+## 1. Язык и первый контакт
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `language.choose` | Tilni tanlang | Выберите язык | Choose a language | اختر اللغة |
+| `language.uz` | O‘zbekcha | O‘zbekcha | O‘zbekcha | O‘zbekcha |
+| `language.ru` | Русский | Русский | Русский | Русский |
+| `language.en` | English | English | English | English |
+| `language.ar` | العربية | العربية | العربية | العربية |
+| `welcome` | Assalomu alaykum! Buyurtmani tugmalar orqali rasmiylashtirishingiz mumkin. Tilni istalgan vaqtda o‘zgartirish mumkin. | Здравствуйте! Заказ можно оформить кнопками ниже. Язык можно сменить в любой момент. | Hello! You can place an order using the buttons below. You can change the language at any time. | مرحبًا! يمكنك تقديم الطلب باستخدام الأزرار أدناه. يمكنك تغيير اللغة في أي وقت. |
+| `language.changed` | Til o‘zgartirildi. | Язык изменён. | Language changed. | تم تغيير اللغة. |
+
+## 2. Главное меню и общие кнопки
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `menu.order` | Buyurtma berish | Заказать | Order | اطلب الآن |
+| `menu.catalog` | Menyu | Меню | Menu | القائمة |
+| `menu.orders` | Buyurtmalarim | Мои заказы | My orders | طلباتي |
+| `menu.language` | Til | Язык | Language | اللغة |
+| `menu.support` | Yordam | Помощь | Help | المساعدة |
+| `menu.about` | Biz haqimizda | О нас | About us | من نحن |
+| `common.back` | Orqaga | Назад | Back | رجوع |
+| `common.close` | Yopish | Закрыть | Close | إغلاق |
+| `common.cancel` | Bekor qilish | Отмена | Cancel | إلغاء |
+| `common.continue` | Davom etish | Продолжить | Continue | متابعة |
+| `common.confirm` | Tasdiqlash | Подтвердить | Confirm | تأكيد |
+| `common.yes` | Ha | Да | Yes | نعم |
+| `common.no` | Yo‘q | Нет | No | لا |
+
+## 3. Каталог и корзина
+
+### Товары (черновик для `product_translations`)
+
+| SKU / поле | uz | ru | en | ar |
+|---|---|---|---|---|
+| `samosa_beef.name` | Mol go‘shtli samsa | Самса с говядиной | Beef samosa | سمبوسة باللحم البقري |
+| `samosa_beef.short_name` | Mol go‘shtli | С говядиной | Beef | باللحم |
+| `samosa_beef.description` | Qo‘lda tayyorlangan klassik samsa, mol go‘shtli. | Классическая самса с говядиной ручной лепки. | Handmade classic samosa with beef. | سمبوسة كلاسيكية محضرة يدويًا باللحم البقري. |
+| `samosa_chicken.name` | Tovuq go‘shtli samsa | Самса с курицей | Chicken samosa | سمبوسة بالدجاج |
+| `samosa_chicken.short_name` | Tovuq go‘shtli | С курицей | Chicken | بالدجاج |
+| `samosa_chicken.description` | Qo‘lda tayyorlangan samsa, tovuq go‘shtli. | Самса с курицей ручной лепки. | Handmade samosa with chicken. | سمبوسة محضرة يدويًا بالدجاج. |
+| `tomato_juice_1l.name` | Uy pomidor sharbati | Домашний томатный сок | Homemade tomato juice | عصير طماطم منزلي |
+| `tomato_juice_1l.short_name` | Pomidor sharbati | Томатный сок | Tomato juice | عصير طماطم |
+| `tomato_juice_1l.description` | Uyda tayyorlangan pomidor sharbati. | Домашний томатный сок. | Homemade tomato juice. | عصير طماطم منزلي. |
+| `unit.samosa` | 1 paket (4 dona) | упаковка 4 шт. | pack of 4 pcs | عبوة 4 قطع |
+| `unit.juice` | 1 l | 1 л | 1 L | 1 لتر |
+
+Аллергены, состав и сроки хранения в описания добавляются только после подтверждения бизнесом.
+
+### UI каталога и корзины
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `catalog.title` | Menyu | Меню | Menu | القائمة |
+| `catalog.samosa` | Samsa | Самса | Samosa | سمبوسة |
+| `catalog.drinks` | Ichimliklar | Напитки | Drinks | المشروبات |
+| `catalog.add_to_cart` | Savatga qo‘shish | Добавить в корзину | Add to cart | أضف إلى السلة |
+| `catalog.quantity` | Miqdor | Количество | Quantity | الكمية |
+| `catalog.less` | Kamroq | Меньше | Less | أقل |
+| `catalog.more` | Ko‘proq | Больше | More | أكثر |
+| `catalog.pack_hint` | Samsa faqat 4 donadan (1 paket) sotiladi. | Самса продаётся только по 4 шт. (1 упаковка). | Samosa is sold only in packs of 4 pcs. | تُباع السمبوسة فقط في عبوات من 4 قطع. |
+| `cart.title` | Savat | Корзина | Cart | السلة |
+| `cart.empty` | Savat bo‘sh. | Корзина пуста. | Your cart is empty. | سلتك فارغة. |
+| `cart.total` | Jami | Итого | Total | المجموع |
+| `cart.checkout` | Sanani tanlash | Выбрать дату | Choose a date | اختر التاريخ |
+
+## 4. Дата и доступность сока
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `calendar.title` | Sana tanlang | Выберите дату | Choose a date | اختر التاريخ |
+| `calendar.today` | Bugun | Сегодня | Today | اليوم |
+| `calendar.tomorrow` | Ertaga | Завтра | Tomorrow | غدًا |
+| `calendar.unavailable` | Sana mavjud emas | Дата недоступна | Date unavailable | التاريخ غير متاح |
+| `calendar.full` | Sana band | Дата занята | Date is full | التاريخ ممتلئ |
+| `calendar.selected` | Tanlangan sana: {date} | Выбранная дата: {date} | Selected date: {date} | التاريخ المحدد: {date} |
+| `calendar.one_date_hint` | Bitta sana butun buyurtma uchun tanlanadi. | Одна дата выбирается на весь заказ. | One date is selected for the whole order. | يتم اختيار تاريخ واحد للطلب بأكمله. |
+| `juice.today_available` | Bugun mavjud: {qty} l | На сегодня доступно: {qty} л | Available today: {qty} L | المتاح اليوم: {qty} لتر |
+| `juice.today_unavailable` | Bugun sharbat mavjud emas. Boshqa sanani tanlashingiz mumkin. | Сока на сегодня нет. Можно выбрать другую дату. | No juice available for today. You can choose another date. | لا يوجد عصير متاح اليوم. يمكنك اختيار تاريخ آخر. |
+| `juice.preorder_hint` | Tanlangan sana uchun buyurtma administrator tomonidan tasdiqlanadi. | Заказ на выбранную дату подтверждает администратор. | The order for the selected date is confirmed by the administrator. | يتم تأكيد الطلب للتاريخ المحدد من قبل المسؤول. |
+
+## 5. Способ получения и геолокация
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `fulfillment.title` | Qabul qilish usuli | Способ получения | Fulfillment method | طريقة الاستلام |
+| `fulfillment.nasr_city` | Yetkazib berish — Nasr City (taxminan {fee} EGP) | Доставка — Nasr City (примерно {fee} EGP) | Delivery — Nasr City (approx. {fee} EGP) | توصيل — مدينة نصر (حوالي {fee} EGP) |
+| `fulfillment.outside_nasr_city` | Yetkazib berish — Nasr City tashqarisida (narx kelishiladi) | Доставка — за пределами Nasr City (цена договорная) | Delivery — outside Nasr City (price to be agreed) | توصيل — خارج مدينة نصر (السعر بالاتفاق) |
+| `fulfillment.pickup` | Olib ketish | Самовывоз | Pickup | الاستلام من الفرع |
+| `fulfillment.pickup_hint` | Olib ketish bepul. Tafsilotlarni administrator tasdiqlaydi. | Самовывоз бесплатный. Детали подтвердит администратор. | Pickup is free. The administrator will confirm the details. | الاستلام من الفرع مجاني. سيؤكد المسؤول التفاصيل. |
+| `location.ask` | «Lokatsiya yuborish» tugmasini bosing yoki joylashuvni skrepka orqali biriktiring. | Нажмите «Отправить локацию» или прикрепите геолокацию через скрепку. | Tap “Send location” or attach your location using the paperclip. | اضغط «إرسال الموقع» أو أرفق موقعك عبر مشبك الورق. |
+| `location.button` | Lokatsiya yuborish | Отправить локацию | Send location | إرسال الموقع |
+| `location.received` | Lokatsiya qabul qilindi: {lat}, {lng}. Nuqta to‘g‘ri ekanligini tekshiring. | Локация получена: {lat}, {lng}. Проверьте, что точка указана верно. | Location received: {lat}, {lng}. Please check that the pin is correct. | تم استلام الموقع: {lat}, {lng}. يرجى التحقق من صحة الدبوس. |
+| `location.invalid` | Bu qadamda geolokatsiya kerak. «Lokatsiya yuborish» tugmasini bosing yoki uni skrepka orqali biriktiring. | На этом шаге нужна геолокация. Нажмите «Отправить локацию» или прикрепите её через скрепку. | This step requires a location. Tap “Send location” or attach it using the paperclip. | تتطلب هذه الخطوة الموقع الجغرافي. اضغط «إرسال الموقع» أو أرفقه عبر مشبك الورق. |
+| `location.change` | Lokatsiyani o‘zgartirish | Изменить локацию | Change location | تغيير الموقع |
+
+## 6. Резюме, отправка и подтверждение
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `review.title` | Buyurtmani tekshiring | Проверьте заказ | Review your order | راجع طلبك |
+| `review.items` | Mahsulotlar | Товары | Items | المنتجات |
+| `review.date` | Sana | Дата | Date | التاريخ |
+| `review.fulfillment` | Qabul qilish usuli | Способ получения | Fulfillment method | طريقة الاستلام |
+| `review.delivery_fee` | Yetkazib berish | Доставка | Delivery | التوصيل |
+| `review.delivery_nasr_estimate` | Nasr City bo‘yicha taxminan: {fee} EGP. Aniq narxni administrator tasdiqlaydi. | Примерно по Nasr City: {fee} EGP. Точную стоимость подтвердит администратор. | Approx. Nasr City delivery: {fee} EGP. The administrator will confirm the exact fee. | تقدير التوصيل داخل مدينة نصر: حوالي {fee} EGP. سيؤكد المسؤول الرسوم النهائية. |
+| `review.delivery_negotiated` | Yetkazib berish narxini administrator belgilaydi | Стоимость доставки определит администратор | The administrator will set the delivery fee | سيحدد المسؤول رسوم التوصيل |
+| `review.delivery_estimate_note` | Bu taxminiy narx, u jami summaga kirmaydi. | Это ориентир, он не входит в итог. | This is only an estimate and is not included in the total. | هذا تقدير فقط ولا يدخل ضمن المجموع. |
+| `review.delivery_free` | Bepul | Бесплатно | Free | مجاني |
+| `review.total_pending` | Jami summa administrator tomonidan tasdiqlanadi | Итог будет подтверждён администратором | Total will be confirmed by the administrator | سيتم تأكيد المجموع من قبل المسؤول |
+| `review.pay_on_receipt` | Naqd pul bilan qabul qilganda to‘lash | Оплата наличными при получении | Cash payment on receipt | الدفع نقدًا عند الاستلام |
+| `review.pending_note` | Buyurtma hali tasdiqlanmagan: uni administrator tekshiradi. | Заказ предварительный и ждёт подтверждения администратора. | This order is preliminary and awaits administrator approval. | الطلب مبدئي وبانتظار موافقة المسؤول. |
+| `review.submit` | Tekshiruvga yuborish | Отправить на проверку | Send for review | إرسال للمراجعة |
+| `review.edit` | Savatni o‘zgartirish | Изменить корзину | Edit cart | تعديل السلة |
+| `review.sent` | Buyurtma administratorga yuborildi. Javobni kutib turing. | Заказ отправлен администратору. Ожидайте ответа. | Your order has been sent to the administrator. Please wait. | تم إرسال طلبك إلى المسؤول. يرجى الانتظار. |
+| `final.title` | Yakuniy shartlar | Окончательные условия | Final terms | الشروط النهائية |
+| `final.accept` | Qabul qilish | Принять | Accept | قبول |
+| `final.decline` | Rad etish | Отказаться | Decline | رفض |
+| `final.expired` | Buyurtma muddati tugadi. | Срок заказа истёк. | This order has expired. | انتهت صلاحية هذا الطلب. |
+| `order.confirmed` | Buyurtma tasdiqlandi. | Заказ подтверждён. | Order confirmed. | تم تأكيد الطلب. |
+| `order.declined` | Buyurtmadan voz kechdingiz. | Вы отказались от заказа. | You declined the order. | لقد رفضت الطلب. |
+
+## 7. Статусы заказа и оплаты
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `order.status.pending_admin_approval` | Administrator tekshiruvida | На проверке у администратора | Awaiting admin review | بانتظار مراجعة المسؤول |
+| `order.status.awaiting_customer_acceptance` | Tasdiqlashingiz kutilmoqda | Ожидает вашего подтверждения | Awaiting your confirmation | بانتظار تأكيدك |
+| `order.status.confirmed` | Tasdiqlangan | Подтверждён | Confirmed | مؤكد |
+| `order.status.in_preparation` | Tayyorlanmoqda | Готовится | In preparation | قيد التحضير |
+| `order.status.ready` | Tayyor | Готов | Ready | جاهز |
+| `order.status.out_for_delivery` | Yetkazib berilmoqda | В доставке | Out for delivery | قيد التوصيل |
+| `order.status.completed` | Yakunlangan | Завершён | Completed | مكتمل |
+| `order.status.rejected` | Rad etilgan | Отклонён | Rejected | مرفوض |
+| `order.status.declined_by_customer` | Mijoz rad etdi | Отказ клиента | Declined by customer | مرفوض من العميل |
+| `order.status.cancelled` | Bekor qilingan | Отменён | Cancelled | ملغى |
+| `order.status.expired` | Muddati o‘tgan | Истёк | Expired | منتهي الصلاحية |
+| `payment.unpaid` | To‘lanmagan | Не оплачено | Unpaid | غير مدفوع |
+| `payment.paid` | To‘langan | Оплачено | Paid | مدفوع |
+| `payment.refunded` | Qaytarilgan | Возвращено | Refunded | مسترد |
+
+## 8. Поддержка, ошибки и AI
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `support.contact` | Operator bilan bog‘lanish | Связаться с оператором | Contact an operator | التواصل مع موظف |
+| `support.human_mode` | Suhbatni operator yuritmoqda. | Диалог ведёт оператор. | An operator is handling this chat. | يتولى موظف هذه المحادثة. |
+| `error.stale_button` | Tugma eskirgan. Menyuni qaytadan oching. | Кнопка устарела. Откройте меню заново. | This button has expired. Please open the menu again. | انتهت صلاحية هذا الزر. يرجى فتح القائمة مرة أخرى. |
+| `error.multiple_of_4` | Samsa miqdori 4 ga karra bo‘lishi kerak. | Количество самсы должно быть кратно 4 шт. | The quantity of samosa must be a multiple of 4 pcs. | يجب أن تكون كمية السمبوسة من مضاعفات 4 قطع. |
+| `error.text_only` | Iltimos, matn yuboring yoki tugmalardan foydalaning. | Пришлите текст или пользуйтесь кнопками. | Please send text or use the buttons. | يرجى إرسال نص أو استخدام الأزرار. |
+| `error.ai_unavailable` | AI vaqtincha mavjud emas. Buyurtmani tugmalar orqali davom ettirishingiz yoki operatorni chaqirishingiz mumkin. | AI временно недоступен. Можно оформить заказ кнопками или позвать оператора. | AI is temporarily unavailable. You can order using the buttons or contact an operator. | الذكاء الاصطناعي غير متاح مؤقتًا. يمكنك الطلب عبر الأزرار أو التواصل مع موظف. |
+| `ai.consent.title` | AI yordamidan foydalanish | Использование AI | Using AI | استخدام الذكاء الاصطناعي |
+| `ai.consent.text` | Erkin matningizni tushunish uchun u AI xizmatlariga yuborilishi mumkin: {active_providers}. Chatga manzil, geolokatsiya, telefon, ism va boshqa shaxsiy ma’lumotlarni yubormang. Narxlar, mavjudlik, sanalar, buyurtmalar va to‘lovni har doim bot belgilaydi, AI emas. Umumiy savollarga javoblar tekshirilgan bazadan tanlanadi. AI bilan davom etamizmi? | Чтобы быстрее понимать ваши вопросы, свободный текст может обрабатываться сервисами AI: {active_providers}. Не отправляйте в чат адреса, геолокацию, телефоны, имена и другие личные данные. Цены, наличие, даты, заказы и оплату всегда определяет наш бот, а не AI. Ответы на общие вопросы подбираются из проверенной базы. Продолжить с AI? | To better understand your questions, free text may be processed by AI services: {active_providers}. Please do not send addresses, location data, phone numbers, names, or other personal data in the chat. Prices, availability, dates, orders, and payment are always determined by our bot, not by AI. Answers to general questions are selected from a verified knowledge base. Continue with AI? | لفهم أسئلتك بشكل أفضل، قد تتم معالجة النص الحر بواسطة خدمات الذكاء الاصطناعي: {active_providers}. يرجى عدم إرسال العناوين أو بيانات الموقع أو أرقام الهواتف أو الأسماء أو غيرها من البيانات الشخصية في المحادثة. الأسعار والتوفر والتواريخ والطلبات والدفع يحددها دائمًا البوت وليس الذكاء الاصطناعي. يتم اختيار إجابات الأسئلة العامة من قاعدة معرفة موثقة. هل تريد المتابعة مع الذكاء الاصطناعي؟ |
+| `ai.consent.accept` | AI bilan davom etish | Продолжить с AI | Continue with AI | المتابعة مع الذكاء الاصطناعي |
+| `ai.consent.buttons_only` | Faqat tugmalar | Только кнопки | Buttons only | الأزرار فقط |
+
+## 9. Административные строки (черновик)
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `admin.menu.title` | Administrator menyusi | Меню администратора | Administrator menu | قائمة المسؤول |
+| `admin.orders` | Buyurtmalar | Заказы | Orders | الطلبات |
+| `admin.tickets` | Murojaatlar | Обращения | Tickets | التذاكر |
+| `admin.catalog` | Katalog | Каталог | Catalog | الكتالوج |
+| `admin.delivery` | Yetkazib berish | Доставка | Delivery | التوصيل |
+| `admin.calendar` | Kalendar | Календарь | Calendar | التقويم |
+| `admin.juice_today` | Bugungi sharbat | Сок на сегодня | Juice today | عصير اليوم |
+| `admin.knowledge` | Bilimlar bazasi | База знаний | Knowledge base | قاعدة المعرفة |
+| `admin.admins` | Administratorlar | Администраторы | Administrators | المسؤولون |
+| `admin.health` | Tizim holati | Состояние системы | System health | حالة النظام |
+| `admin.admins.add` | Administrator qo‘shish | Добавить администратора | Add administrator | إضافة مسؤول |
+| `admin.admins.telegram_id` | Telegram ID kiriting | Введите Telegram ID | Enter Telegram ID | أدخل معرف تيليجرام |
+| `admin.admins.name` | Ismni kiriting | Введите имя | Enter a name | أدخل الاسم |
+| `admin.admins.role` | Rolni tanlang | Выберите роль | Choose a role | اختر الدور |
+| `admin.admins.language` | Interfeys tilini tanlang | Выберите язык интерфейса | Choose interface language | اختر لغة الواجهة |
+| `admin.role.owner` | Egasi | Владелец | Owner | المالك |
+| `admin.role.admin` | Administrator | Администратор | Admin | مسؤول |
+| `admin.role.operator` | Operator | Оператор | Operator | موظف |
+| `admin.admins.added` | Administrator qo‘shildi: {name} ({role}) | Администратор добавлен: {name} ({role}) | Administrator added: {name} ({role}) | تمت إضافة المسؤول: {name} ({role}) |
+| `admin.admins.deactivate` | Faolsizlantirish | Деактивировать | Deactivate | إلغاء التفعيل |
+| `admin.admins.activate` | Faollashtirish | Активировать | Activate | تفعيل |
+| `admin.delivery.nasr_city_fee` | Nasr City yetkazib berish taxminiy narxi | Ориентир доставки по Nasr City (примерно) | Nasr City delivery estimate (approx.) | تقدير التوصيل داخل مدينة نصر (تقريبي) |
+| `admin.delivery.estimate_note` | Bu faqat mijoz uchun taxminiy narx. Buyurtma summasiga kirmaydi — har bir buyurtma narxini administrator kiritadi. | Это только ориентир для клиента. В итог заказа не входит — цену каждого заказа вводит администратор. | This is only a guide for the customer. It is not included in the order total — the administrator enters the fee for each order. | هذا تقدير للمستخدم فقط. لا يدخل في مجموع الطلب — يدخل المسؤول رسوم كل طلب. |
+| `admin.delivery.set_fee` | Yetkazib berish narxini belgilash | Назначить стоимость доставки | Set delivery fee | تحديد رسوم التوصيل |
+| `admin.delivery.reason` | Narx sababi yoki izohi | Причина или комментарий к цене | Reason or comment for the fee | سبب الرسوم أو تعليق |
+| `admin.delivery.quote_required` | Avval yetkazib berish narxini va sababini kiriting — aks holda buyurtmani tasdiqlab bo‘lmaydi. | Сначала укажите стоимость доставки и причину — без этого заказ нельзя одобрить. | Enter the delivery fee and a reason first — the order cannot be approved without them. | أدخل رسوم التوصيل والسبب أولًا — لا يمكن الموافقة على الطلب بدونهما. |
+| `admin.order.location` | Mijoz lokatsiyasi | Геолокация клиента | Customer location | موقع العميل |
+| `admin.order.open_map` | Xaritada ochish | Открыть на карте | Open in maps | فتح على الخريطة |
+| `admin.order.fee_pending` | Yetkazib berish narxi belgilanmagan | Цена доставки не назначена | Delivery fee not set | لم يتم تحديد رسوم التوصيل |
+| `admin.order.approve` | Tasdiqlash | Одобрить | Approve | موافقة |
+| `admin.order.reject` | Rad etish | Отклонить | Reject | رفض |
+| `admin.order.change_delivery` | Yetkazib berishni o‘zgartirish | Изменить доставку | Change delivery | تغيير التوصيل |
+| `admin.order.mark_paid` | To‘langan deb belgilash | Отметить «оплачено» | Mark as paid | تحديد كمدفوع |
+| `admin.order.refund` | Pulni qaytarish | Возврат | Refund | استرداد |
+| `admin.juice_today.open` | Bugun uchun ochish | Открыть на сегодня | Open for today | فتح لليوم |
+| `admin.juice_today.qty` | Litr miqdorini kiriting | Введите количество литров | Enter quantity in liters | أدخل الكمية باللترات |
+| `admin.calendar.open` | Sanani ochish | Открыть дату | Open date | فتح التاريخ |
+| `admin.calendar.close` | Sanani yopish | Закрыть дату | Close date | إغلاق التاريخ |
+| `admin.calendar.max_orders` | Kunlik buyurtmalar limiti | Дневной лимит заказов | Daily order limit | الحد اليومي للطلبات |
+
+## 10. Что проверить бизнесу перед запуском
+
+1. Узбекские названия и написание (`Mol go‘shtli`, `Tovuq go‘shtli`, `samsa`/`somса`) — носителем языка.
+2. Арабские формулировки и RTL на iOS/Android/Desktop; не заменять `EGP` и латинские плейсхолдеры.
+3. Единицы: «упаковка 4 шт.» / «1 л» — так, как бизнес хочет видеть в чеке и резюме.
+4. Тексты про самовывоз (адрес/часы), геолокацию и сок на сегодня — после заполнения настроек; адрес/часы самовывоза бизнес добавит позже (см. [09](09-open-questions.md)).
+5. Уведомление об AI и `/privacy` — юридически значимые формулировки; контакты для удаления данных добавляются позже.
