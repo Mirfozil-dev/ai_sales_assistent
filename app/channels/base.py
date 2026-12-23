@@ -49,6 +49,8 @@ class InboundEvent:
     telegram_date: datetime | None = None
     location: Location | None = None
     is_private_chat: bool = True
+    username: str | None = None
+    first_name: str | None = None
 
     @property
     def conversation_key(self) -> tuple[str, int, int]:

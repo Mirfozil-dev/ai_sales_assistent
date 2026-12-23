@@ -1,19 +1,53 @@
-"""Проверка секрета webhook и передача события обработчику."""
+"""Обработка webhook: нормализация update, дедупликация, сценарий, outbox.
+
+Без зависимостей от БД процессор работает как простой нормализатор (удобно
+для юнит-тестов канала). В приложении он собирается с фабрикой сессий,
+обработчиком сценариев и клиентом Telegram:
+
+1. update регистрируется в ``telegram_updates`` (``processing`` + lease);
+   ``done`` и живой ``processing`` — дубль, отвечаем 200 без действий;
+2. в одной транзакции создаются клиент/чат/диалог, берётся lease диалога,
+   выполняется сценарий и исходящие пишутся в ``outbound_messages`` с
+   уникальным ``dedup_key``;
+3. внешние вызовы (Telegram, ``answerCallbackQuery``) идут вне транзакции;
+4. update помечается ``done``, lease диалога освобождается.
+
+Временная ошибка до побочного эффекта (например, занятый lease диалога)
+пробрасывается исключением: webhook-роут отвечает 5xx, Telegram повторяет
+доставку, а ``telegram_updates`` защищает от повторного действия.
+"""
 
 from __future__ import annotations
 
 import hmac
+import logging
 from collections.abc import Awaitable, Callable
 
+import httpx
 from aiogram.types import Update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.channels.base import InboundEvent
+from app.channels.base import EventType, InboundEvent, MessagingPort
+from app.channels.telegram.client import TelegramAPIError
+from app.channels.telegram.handlers import BotHandler, CallbackAnswer, ContactContext
 from app.channels.telegram.normalize import normalize_update
+from app.db.repositories.admin_users import AdminUserRepository
+from app.db.repositories.conversations import ConversationRepository
+from app.db.repositories.customers import CustomerRepository
+from app.db.repositories.outbox import OutboxRepository
+from app.db.repositories.telegram_updates import TelegramUpdateRepository
+from app.services.outbox import OutboxDeliverer
+
+logger = logging.getLogger(__name__)
 
 # Геолокация приходит как message.location, отдельный тип update не нужен.
 ALLOWED_UPDATES: tuple[str, ...] = ("message", "callback_query")
 
 EventHandler = Callable[[InboundEvent], Awaitable[None]]
+
+
+class ConversationBusyError(RuntimeError):
+    """Диалог занят другим обработчиком: webhook вернёт 5xx для повтора."""
 
 
 def verify_webhook_secret(provided: str | None, expected: str) -> bool:
@@ -23,17 +57,50 @@ def verify_webhook_secret(provided: str | None, expected: str) -> bool:
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
-class WebhookProcessor:
-    """Нормализует update и передаёт событие обработчику.
+def event_dedup_key(event: InboundEvent) -> str:
+    """Ключ дедупликации события: callback ID или чат/message_id."""
+    if event.event_type is EventType.CALLBACK and event.callback_id:
+        return f"tg:{event.bot_id}:cb:{event.callback_id}"
+    kind = "edited" if event.event_type is EventType.MESSAGE_EDITED else "msg"
+    message_id = event.external_message_id
+    if message_id is None:  # pragma: no cover - у message/callback всегда есть id
+        return f"tg:{event.bot_id}:{kind}:u:{event.update_id}"
+    return f"tg:{event.bot_id}:{kind}:{event.external_chat_id}:{message_id}"
 
-    На шаге каркаса обработчик по умолчанию не задан: событие только
-    нормализуется. Дедупликация через ``telegram_updates``, outbox и
-    диспетчер сценариев подключаются на следующем шаге (этап 2).
+
+class WebhookProcessor:
+    """Нормализует update и, если подключены зависимости, ведёт его по БД.
+
+    ``on_event`` и режим без ``session_factory`` сохранены для тестов
+    канального слоя и простых сценариев без персистентности.
     """
 
-    def __init__(self, bot_id: int, on_event: EventHandler | None = None) -> None:
+    def __init__(
+        self,
+        bot_id: int,
+        on_event: EventHandler | None = None,
+        *,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+        messaging: MessagingPort | None = None,
+        handler: BotHandler | None = None,
+        lease_seconds: int = 30,
+        bootstrap_owner_telegram_id: int = 0,
+    ) -> None:
         self._bot_id = bot_id
         self._on_event = on_event
+        self._session_factory = session_factory
+        self._messaging = messaging
+        self._handler = handler
+        self._lease_seconds = lease_seconds
+        self._bootstrap_owner_telegram_id = bootstrap_owner_telegram_id
+
+    @property
+    def _db_enabled(self) -> bool:
+        return (
+            self._session_factory is not None
+            and self._messaging is not None
+            and self._handler is not None
+        )
 
     async def process(self, update: Update) -> InboundEvent | None:
         event = normalize_update(update, bot_id=self._bot_id)
@@ -44,4 +111,141 @@ class WebhookProcessor:
             return event
         if self._on_event is not None:
             await self._on_event(event)
+        if self._db_enabled:
+            await self._process_with_db(event)
         return event
+
+    async def _process_with_db(self, event: InboundEvent) -> None:
+        assert self._session_factory is not None
+        assert self._messaging is not None
+        assert self._handler is not None
+
+        # ---------- Фаза 1: дедупликация, сценарий и запись исходящих ----------
+        async with self._session_factory() as session:
+            updates = TelegramUpdateRepository(session)
+            claim = await updates.claim(
+                event.update_id,
+                event_dedup_key(event),
+                lease_seconds=self._lease_seconds,
+            )
+            if not claim.acquired:
+                await session.rollback()
+                logger.info(
+                    "telegram_update_duplicate",
+                    extra={"update_id": event.update_id, "reason": claim.reason},
+                )
+                return
+
+            customers = CustomerRepository(session)
+            customer = await customers.upsert_customer(
+                telegram_user_id=event.external_user_id,
+                username=event.username,
+                first_name=event.first_name,
+            )
+            channel = await customers.upsert_channel(
+                customer_id=customer.id,
+                channel_type=event.channel_type.value,
+                bot_id=event.bot_id,
+                external_chat_id=event.external_chat_id,
+                external_user_id=event.external_user_id,
+            )
+            conversations = ConversationRepository(session)
+            conversation = await conversations.get_or_create(
+                customer_id=customer.id,
+                customer_channel_id=channel.id,
+                channel_type=event.channel_type.value,
+                bot_id=event.bot_id,
+                external_chat_id=event.external_chat_id,
+            )
+            lease_acquired = await conversations.acquire_lease(
+                conversation.id, lease_seconds=self._lease_seconds
+            )
+            if not lease_acquired:
+                await updates.mark_failed(event.update_id, "conversation_busy")
+                await session.commit()
+                raise ConversationBusyError("conversation lease is busy")
+
+            language_code = await customers.get_language_code(customer.id)
+
+            if (
+                self._bootstrap_owner_telegram_id > 0
+                and event.external_user_id == self._bootstrap_owner_telegram_id
+            ):
+                await AdminUserRepository(session).ensure_bootstrap_owner(
+                    self._bootstrap_owner_telegram_id,
+                    display_name=event.first_name or "Owner",
+                )
+
+            contact = ContactContext(
+                customer_id=customer.id,
+                conversation_id=conversation.id,
+                flow_state=conversation.flow_state,
+                handling_mode=conversation.handling_mode,
+                language_code=language_code,
+            )
+            outcome = await self._handler.handle(session, event, contact)
+            if event.event_type is not EventType.CALLBACK:
+                await conversations.touch_last_customer_message(conversation.id)
+
+            outbox = OutboxRepository(session)
+            for index, reply in enumerate(outcome.replies):
+                await outbox.enqueue(
+                    conversation_id=conversation.id,
+                    dedup_key=f"update:{event.update_id}:{index}",
+                    text=reply.text,
+                    reply_markup=reply.reply_markup,
+                    kind=reply.kind,
+                )
+            callback_answer = outcome.callback_answer
+            if event.event_type is EventType.CALLBACK and callback_answer is None:
+                callback_answer = CallbackAnswer()
+            conversation_id = conversation.id
+            await session.commit()
+
+        # ---------- Фаза 2: ответ на callback и доставка исходящих ----------
+        if event.event_type is EventType.CALLBACK and event.callback_id:
+            answer = callback_answer or CallbackAnswer()
+            await self._answer_callback(event.callback_id, answer)
+
+        deliverer = OutboxDeliverer(self._session_factory, self._messaging)
+        report = await deliverer.deliver_update(event.update_id)
+        if report.failed or report.undeliverable or report.uncertain:
+            logger.warning(
+                "outbox_delivery_incomplete",
+                extra={
+                    "update_id": event.update_id,
+                    "sent": report.sent,
+                    "failed": report.failed,
+                    "undeliverable": report.undeliverable,
+                    "uncertain": report.uncertain,
+                },
+            )
+
+        # ---------- Фаза 3: update done и освобождение lease диалога ----------
+        async with self._session_factory() as session:
+            await TelegramUpdateRepository(session).mark_done(event.update_id)
+            await ConversationRepository(session).release_lease(conversation_id)
+            await session.commit()
+
+    async def _answer_callback(self, callback_id: str, answer: CallbackAnswer) -> None:
+        assert self._messaging is not None
+        try:
+            await self._messaging.answer_callback(
+                callback_id, text=answer.text, show_alert=answer.show_alert
+            )
+        except (TelegramAPIError, httpx.HTTPError) as exc:
+            # Ответ на callback не должен отменять уже совершённое действие.
+            logger.warning(
+                "callback_answer_failed", extra={"error_type": type(exc).__name__}
+            )
+
+
+# Реэкспорт для тестов и внешних обработчиков.
+__all__ = [
+    "ALLOWED_UPDATES",
+    "ConversationBusyError",
+    "EventHandler",
+    "WebhookProcessor",
+    "event_dedup_key",
+    "verify_webhook_secret",
+]

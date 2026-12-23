@@ -1,0 +1,174 @@
+"""Идемпотентная доставка исходящих сообщений из ``outbound_messages``.
+
+Каждое сообщение сначала фиксируется в БД со своим ``dedup_key``
+(``update:<update_id>:<index>``). Отправка в Telegram идёт вне транзакции:
+1. ``pending → sending`` (короткая транзакция, фиксируется до внешнего вызова);
+2. вызов ``MessagingPort.send_text``;
+3. ``sending → sent`` с ``telegram_message_id`` либо ``failed`` /
+   ``undeliverable`` / ``uncertain``.
+
+Если процесс упал после фактической отправки, но до отметки ``sent``, при
+повторе строка ``sending`` переводится в ``uncertain`` и автоматически
+не переотправляется — лучше не продублировать ответ клиенту.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.channels.base import MessagingPort, OutboundMessage
+from app.channels.telegram.client import TelegramAPIError
+from app.db.models.conversations import (
+    Conversation,
+    OutboundStatus,
+)
+from app.db.models.conversations import OutboundMessage as OutboundMessageRow
+from app.db.repositories.outbox import OutboxRepository
+
+logger = logging.getLogger(__name__)
+
+TELEGRAM_BLOCKED_CODE = 403
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryReport:
+    sent: int = 0
+    failed: int = 0
+    undeliverable: int = 0
+    uncertain: int = 0
+    skipped: int = 0
+
+
+class OutboxDeliverer:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        messaging: MessagingPort,
+    ) -> None:
+        self._session_factory = session_factory
+        self._messaging = messaging
+
+    async def deliver_update(self, update_id: int) -> DeliveryReport:
+        """Доставить все ``pending``-сообщения конкретного update.
+
+        ``sending``-строки, оставшиеся с прошлой попытки, помечаются
+        ``uncertain`` и не переотправляются.
+        """
+        pending_ids, uncertain = await self._prepare(update_id)
+        counters = {
+            "sent": 0,
+            "failed": 0,
+            "undeliverable": 0,
+            "uncertain": uncertain,
+            "skipped": 0,
+        }
+
+        for message_id in pending_ids:
+            payload = await self._begin_sending(message_id)
+            if payload is None:
+                counters["skipped"] += 1
+                continue
+            outcome = await self._send(payload)
+            await self._finish(message_id, outcome)
+            counters[outcome[0]] += 1
+
+        return DeliveryReport(**counters)
+
+    async def _prepare(self, update_id: int) -> tuple[list[uuid.UUID], int]:
+        """Отделить оставшиеся ``sending`` (→ ``uncertain``) от ``pending``."""
+        async with self._session_factory() as session:
+            repo = OutboxRepository(session)
+            rows = await repo.list_for_update(update_id)
+            pending: list[uuid.UUID] = []
+            uncertain = 0
+            for row in rows:
+                if row.status is OutboundStatus.SENDING:
+                    await repo.mark_status(
+                        row.id, OutboundStatus.UNCERTAIN, error_code="stale_sending"
+                    )
+                    logger.warning(
+                        "outbox_stale_sending_marked_uncertain",
+                        extra={"outbox_id": str(row.id)},
+                    )
+                    uncertain += 1
+                elif row.status is OutboundStatus.PENDING:
+                    pending.append(row.id)
+            await session.commit()
+        return pending, uncertain
+
+    async def _begin_sending(self, message_id: uuid.UUID) -> OutboundMessage | None:
+        """Атомарно перевести ``pending → sending`` и вернуть payload."""
+        async with self._session_factory() as session:
+            repo = OutboxRepository(session)
+            attempts = await repo.mark_sending(message_id)
+            if attempts is None:
+                await session.rollback()
+                return None
+            row = await session.get(OutboundMessageRow, message_id)
+            if row is None:  # pragma: no cover - строка только что обновлена
+                await session.rollback()
+                return None
+            conversation = await session.get(Conversation, row.conversation_id)
+            if conversation is None:  # pragma: no cover - FK гарантирует связь
+                await session.rollback()
+                return None
+            payload = OutboundMessage(
+                chat_id=conversation.external_chat_id,
+                text=row.text_content,
+                kind=row.kind,
+                reply_markup=row.reply_markup,
+                dedup_key=row.dedup_key,
+            )
+            await session.commit()
+            return payload
+
+    async def _send(self, payload: OutboundMessage) -> tuple[str, int | None, str | None]:
+        """Выполнить внешнюю отправку и классифицировать результат.
+
+        Возвращает ``(status, telegram_message_id, error_code)``. Неожиданные
+        исключения не глотаем: транзакция со статусом ``sending`` уже
+        зафиксирована, поэтому при повторе сообщение станет ``uncertain``.
+        """
+        try:
+            sent = await self._messaging.send_text(payload)
+        except TelegramAPIError as exc:
+            code = f"telegram_{exc.error_code}"
+            if exc.error_code == TELEGRAM_BLOCKED_CODE:
+                logger.info("outbox_undeliverable", extra={"outbox_dedup_key": payload.dedup_key})
+                return ("undeliverable", None, code)
+            logger.warning(
+                "outbox_failed",
+                extra={"outbox_dedup_key": payload.dedup_key, "error_code": code},
+            )
+            return ("failed", None, code)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            error_type = type(exc).__name__
+            logger.warning(
+                "outbox_uncertain",
+                extra={"outbox_dedup_key": payload.dedup_key, "error_type": error_type},
+            )
+            return ("uncertain", None, error_type)
+        return ("sent", sent.message_id, None)
+
+    async def _finish(
+        self,
+        message_id: uuid.UUID,
+        outcome: tuple[str, int | None, str | None],
+    ) -> None:
+        status, telegram_message_id, error_code = outcome
+        async with self._session_factory() as session:
+            repo = OutboxRepository(session)
+            if status == "sent" and telegram_message_id is not None:
+                await repo.mark_sent(message_id, telegram_message_id=telegram_message_id)
+            else:
+                await repo.mark_status(
+                    message_id,
+                    OutboundStatus(status),
+                    error_code=error_code,
+                )
+            await session.commit()

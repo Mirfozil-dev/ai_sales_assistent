@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.channels.telegram.client import TelegramAPIClient
+from app.channels.telegram.handlers import BotHandler
 from app.channels.telegram.webhook import WebhookProcessor
 from app.config import Settings, get_settings
 from app.db.session import Database
@@ -44,13 +46,28 @@ def create_app(
         database = Database.from_settings(resolved_settings)
         app.state.settings = resolved_settings
         app.state.database = database
-        app.state.webhook_processor = webhook_processor or WebhookProcessor(
-            bot_id=resolved_settings.telegram_bot_id or 0
-        )
+        telegram_client: TelegramAPIClient | None = None
+        if webhook_processor is not None:
+            processor = webhook_processor
+        else:
+            # Клиент не делает сетевых вызовов при создании; соединение с БД
+            # и Telegram открывается только при первом webhook.
+            telegram_client = TelegramAPIClient(resolved_settings.telegram_bot_token)
+            processor = WebhookProcessor(
+                bot_id=resolved_settings.telegram_bot_id or 0,
+                session_factory=database.session_factory,
+                messaging=telegram_client,
+                handler=BotHandler(app.state.translator),
+                lease_seconds=resolved_settings.conversation_lease_seconds,
+                bootstrap_owner_telegram_id=resolved_settings.bootstrap_owner_telegram_id,
+            )
+        app.state.webhook_processor = processor
         logger.info("app_started")
         try:
             yield
         finally:
+            if telegram_client is not None:
+                await telegram_client.close()
             await database.dispose()
             logger.info("app_stopped")
 

@@ -70,6 +70,8 @@ def _message_event(update: Update, message: Message, *, edited: bool, bot_id: in
         telegram_date=message.date,
         location=location if not edited else None,
         is_private_chat=message.chat.type == "private",
+        username=user.username if user is not None else None,
+        first_name=user.first_name if user is not None else None,
     )
 
 
@@ -92,6 +94,8 @@ def _callback_event(update: Update, callback: CallbackQuery, *, bot_id: int) -> 
         telegram_date=message_date if isinstance(message_date, datetime) else None,
         location=None,
         is_private_chat=is_private,
+        username=callback.from_user.username,
+        first_name=callback.from_user.first_name,
     )
 
 
