@@ -1,0 +1,71 @@
+# Render Blueprint: Render Free Web Service (Docker) + Neon Free PostgreSQL.
+# Секреты не хранятся в репозитории: sync: false означает "задать в Dashboard".
+services:
+  - type: web
+    name: samsa-ai-assistant
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: APP_BASE_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      - key: BOOTSTRAP_OWNER_TELEGRAM_ID
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_DIRECT_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: INTERNAL_TICK_SECRET
+        sync: false
+      - key: AI_ENABLED
+        value: "true"
+      - key: AI_PROVIDER_CHAIN
+        value: gemini,cloudflare,groq
+      - key: AI_PROVIDER_CHAIN_VERSION
+        value: v1
+      - key: AI_POLICY_VERSION
+        value: v1
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_MODEL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: AI_DAILY_REQUEST_LIMIT
+        value: "60"
+      - key: AI_RPM_LIMIT
+        value: "8"
+      - key: AI_TOTAL_TIMEOUT_MS
+        value: "7000"
+      - key: TIMEZONE
+        value: Africa/Cairo
+      - key: CURRENCY
+        value: EGP
+      - key: LOG_LEVEL
+        value: INFO
+      - key: MESSAGE_RETENTION_DAYS
+        value: "30"
+      - key: CONVERSATION_LEASE_SECONDS
+        value: "30"
