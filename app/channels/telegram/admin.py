@@ -24,12 +24,15 @@ from app.channels.telegram.keyboards import (
     LANGUAGE_FLAGS,
     ORDER_CALLBACK_PREFIX,
     ORDERS_LIST_CALLBACK,
+    TICKETS_LIST_CALLBACK,
     admin_admin_detail_keyboard,
     admin_admins_list_keyboard,
     admin_menu_keyboard,
     admin_options_keyboard,
     admin_order_delivery_keyboard,
     admin_orders_list_keyboard,
+    admin_ticket_keyboard,
+    admin_tickets_list_keyboard,
 )
 from app.channels.telegram.order_cards import (
     DELIVERY_TARGET_BY_SHORT,
@@ -40,19 +43,23 @@ from app.channels.telegram.order_cards import (
     notify_client_terms_updated,
     render_admin_card,
 )
+from app.channels.telegram.support_cards import build_ticket_card_text
 from app.channels.telegram.types import (
     AdminContext,
     CallbackAnswer,
     ContactContext,
+    DeliveryFollowUp,
     HandlerOutcome,
     Reply,
 )
+from app.db.models.ordering import SupportTicketStatus
 from app.db.repositories.admin_users import AdminUserRepository
 from app.db.repositories.callback_tokens import CallbackTokenRepository
 from app.db.repositories.conversations import ConversationRepository
+from app.db.repositories.support import AdminReplySessionRepository
 from app.domain.admins.permissions import Permission, permissions_for
 from app.domain.common.timeutils import utc_now
-from app.domain.conversations.states import FlowState
+from app.domain.conversations.states import FlowState, HandlingMode
 from app.domain.ordering.statuses import FulfillmentType, OrderStatus, PaymentStatus
 from app.i18n.translator import SUPPORTED_LOCALES, Translator
 from app.services.admins import (
@@ -92,6 +99,18 @@ from app.services.order_admin import (
     parse_delivery_fee,
     validate_note,
     validate_reason,
+)
+from app.services.support import (
+    TICKET_CLOSED,
+    TICKET_FORBIDDEN,
+    TICKET_NOT_FOUND,
+    TICKET_REPLY_CONFLICT,
+    TICKET_REPLY_INVALID,
+    TICKET_REPLY_SESSION_EXPIRED,
+    TICKET_REPLY_SESSION_REQUIRED,
+    TICKET_TAKEN,
+    SupportError,
+    SupportService,
 )
 
 ADMIN_STATE_KEY = "admin_state"
@@ -172,6 +191,16 @@ ORDER_ERROR_KEYS: dict[str, str] = {
     ORDER_DELIVERY_REQUIRES_LOCATION: "admin.order.delivery_requires_location",
     ORDER_NOTHING_TO_CHANGE: "admin.order.nothing_to_change",
 }
+SUPPORT_ERROR_KEYS: dict[str, str] = {
+    TICKET_NOT_FOUND: "error.stale_button",
+    TICKET_FORBIDDEN: "admin.access_denied",
+    TICKET_CLOSED: "admin.tickets.closed",
+    TICKET_TAKEN: "admin.tickets.taken_other",
+    TICKET_REPLY_INVALID: "admin.tickets.reply_invalid",
+    TICKET_REPLY_SESSION_REQUIRED: "admin.tickets.reply_session_expired",
+    TICKET_REPLY_SESSION_EXPIRED: "admin.tickets.reply_session_expired",
+    TICKET_REPLY_CONFLICT: "admin.tickets.reply_conflict",
+}
 ORDER_PROMPT_STEPS: dict[str, tuple[str, str, Permission]] = {
     "order.reject": ("reject_reason", "admin.order.reject_prompt", Permission.ORDERS_REVIEW),
     "order.refund": ("refund_reason", "admin.order.refund_prompt", Permission.ORDERS_REFUND),
@@ -238,14 +267,25 @@ class AdminHandler:
         context[ADMIN_STATE_KEY] = state
         await self._save_context(session, contact, context)
 
+    async def _pop_state_save(
+        self, session: AsyncSession, contact: ContactContext
+    ) -> dict[str, Any] | None:
+        """Убрать ``admin_state`` из контекста, вернув прежнее состояние."""
+        context = self._copy_context(contact)
+        if ADMIN_STATE_KEY not in context:
+            return None
+        state = context.pop(ADMIN_STATE_KEY, None)
+        await self._save_context(session, contact, context)
+        return dict(state) if isinstance(state, dict) else None
+
     async def _clear_state_save(
         self, session: AsyncSession, contact: ContactContext
     ) -> None:
-        context = self._copy_context(contact)
-        if ADMIN_STATE_KEY not in context:
-            return
-        context.pop(ADMIN_STATE_KEY, None)
-        await self._save_context(session, contact, context)
+        state = await self._pop_state_save(session, contact)
+        if state is not None and state.get("step") == "ticket_reply":
+            admin_id = self._parse_uuid(state.get("admin_id"))
+            if admin_id is not None:
+                await AdminReplySessionRepository(session).delete(admin_id)
 
     @staticmethod
     def has_state(contact: ContactContext) -> bool:
@@ -485,6 +525,17 @@ class AdminHandler:
                 session, contact, admin, state, text, request_id=request_id
             )
 
+        if step == "ticket_reply":
+            return await self._ticket_reply_text(
+                session,
+                event,
+                contact,
+                admin,
+                state,
+                text,
+                request_id=request_id,
+            )
+
         await self._clear_state_save(session, contact)
         return self._menu_outcome(admin)
 
@@ -521,6 +572,14 @@ class AdminHandler:
         if token == ADMIN_MENU_BACK:
             await self._clear_state_save(session, contact)
             return self._as_callback(self._menu_outcome(admin))
+        if token == TICKETS_LIST_CALLBACK or token.startswith("adm:ticket:"):
+            if Permission.SUPPORT_HANDLE not in perms:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.access_denied")
+                )
+            return await self._tickets_callback(
+                session, contact, admin, token, request_id=request_id
+            )
         if token in SECTION_REQUIREMENTS:
             if not (perms & SECTION_REQUIREMENTS[token]):
                 return HandlerOutcome(
@@ -1463,6 +1522,354 @@ class AdminHandler:
             callback_answer=CallbackAnswer(),
         )
         outcome.outbox_keys.extend(outbox_keys)
+        return outcome
+
+    # ---------- Поддержка: тикеты и relay-ответы ----------
+
+    def _ticket_error_key(self, code: str) -> str:
+        return SUPPORT_ERROR_KEYS.get(code, "error.stale_button")
+
+    async def _ticket_list_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        *,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = SupportService(session, clock=self._clock)
+        try:
+            rows = await service.list_tickets(actor_admin_id=admin.admin_id)
+        except SupportError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._ticket_error_key(exc.code))
+            )
+        buttons = [
+            (
+                f"{row.ticket.public_number} — "
+                f"{self._t.t(locale, f'admin.tickets.status.{row.ticket.status.value}')}",
+                f"adm:ticket:view:{row.ticket.id}",
+            )
+            for row in rows
+        ]
+        title_key = "admin.tickets.list_title" if rows else "admin.tickets.empty"
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    self._t.t(locale, title_key),
+                    admin_tickets_list_keyboard(self._t, locale, buttons),
+                )
+            ],
+            callback_answer=callback_answer,
+        )
+
+    async def _ticket_card_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        ticket_id: uuid.UUID,
+        *,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = SupportService(session, clock=self._clock)
+        try:
+            card = await service.get_card(
+                actor_admin_id=admin.admin_id, ticket_id=ticket_id
+            )
+        except SupportError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._ticket_error_key(exc.code))
+            )
+        text = build_ticket_card_text(self._t, locale, card)
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        ticket = card.ticket
+        conversation = card.conversation
+        perms = permissions_for(admin.role_code)
+        is_open = ticket.status is not SupportTicketStatus.CLOSED
+        is_human = conversation.handling_mode is HandlingMode.HUMAN
+        assigned = ticket.assigned_admin_id
+        mine = assigned is None or assigned == admin.admin_id
+        supervisor = Permission.ORDERS_VIEW_ALL in perms
+        keyboard = admin_ticket_keyboard(
+            self._t,
+            locale,
+            ticket_id=str(ticket.id),
+            can_reply=is_open and is_human and mine,
+            can_take=is_open and assigned is None,
+            can_return_bot=is_open and is_human and (mine or supervisor),
+            can_close=is_open,
+        )
+        return HandlerOutcome(
+            replies=[Reply(text, keyboard)], callback_answer=callback_answer
+        )
+
+    async def _tickets_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        token: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = SupportService(session, clock=self._clock)
+        if token == TICKETS_LIST_CALLBACK:
+            await self._clear_state_save(session, contact)
+            return await self._ticket_list_outcome(
+                session, admin, callback_answer=CallbackAnswer()
+            )
+        parts = token.split(":")
+        if len(parts) < 3 or parts[0] != "adm" or parts[1] != "ticket":
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        action = parts[2]
+        if action == "cancel_reply":
+            state = self._state(contact)
+            ticket_id = self._parse_uuid(state.get("ticket_id"))
+            await self._clear_state_save(session, contact)
+            try:
+                await service.cancel_reply_session(actor_admin_id=admin.admin_id)
+            except SupportError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._ticket_error_key(exc.code)
+                    )
+                )
+            cancelled = self._t.t(locale, "admin.tickets.reply_cancelled")
+            if ticket_id is None:
+                return await self._ticket_list_outcome(
+                    session,
+                    admin,
+                    callback_answer=CallbackAnswer(
+                        text=cancelled, show_alert=True
+                    ),
+                )
+            return await self._ticket_card_outcome(
+                session,
+                admin,
+                ticket_id,
+                prefix=cancelled,
+                callback_answer=CallbackAnswer(text=cancelled),
+            )
+        if len(parts) != 4 or action not in {
+            "view",
+            "reply",
+            "reply_force",
+            "takeover",
+            "bot",
+            "close",
+        }:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        ticket_id = self._parse_uuid(parts[3])
+        if ticket_id is None:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        if action == "view":
+            await self._clear_state_save(session, contact)
+            return await self._ticket_card_outcome(
+                session, admin, ticket_id, callback_answer=CallbackAnswer()
+            )
+        if action in {"reply", "reply_force"}:
+            # Состояние формы убираем, не трогая активную сессию ответа:
+            # конфликт с другой сессией должен требовать подтверждения.
+            await self._pop_state_save(session, contact)
+            try:
+                if action == "reply":
+                    conflict = await service.get_pending_conflict(
+                        actor_admin_id=admin.admin_id, ticket_id=ticket_id
+                    )
+                    if conflict is not None:
+                        text = self._t.t(
+                            locale,
+                            "admin.tickets.reply_conflict",
+                            number=html.escape(conflict.ticket_number, quote=False),
+                        )
+                        keyboard = admin_options_keyboard(
+                            self._t,
+                            locale,
+                            options=[
+                                (
+                                    self._t.t(locale, "admin.tickets.reply_replace"),
+                                    f"adm:ticket:reply_force:{ticket_id}",
+                                )
+                            ],
+                            cancel_callback=f"adm:ticket:view:{ticket_id}",
+                        )
+                        return HandlerOutcome(
+                            callback_answer=CallbackAnswer(),
+                            replies=[Reply(text, keyboard)],
+                        )
+                await service.start_reply_session(
+                    actor_admin_id=admin.admin_id,
+                    ticket_id=ticket_id,
+                    force=action == "reply_force",
+                )
+                card = await service.get_card(
+                    actor_admin_id=admin.admin_id, ticket_id=ticket_id
+                )
+            except SupportError as exc:
+                key = self._ticket_error_key(exc.code)
+                return await self._ticket_action_failure(
+                    session, admin, ticket_id, key
+                )
+            await self._save_state(
+                session,
+                contact,
+                {
+                    "step": "ticket_reply",
+                    "ticket_id": str(ticket_id),
+                    "admin_id": str(admin.admin_id),
+                },
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.tickets.reply_prompt",
+                            number=html.escape(card.ticket.public_number, quote=False),
+                        ),
+                        self._cancel_keyboard(locale, "adm:ticket:cancel_reply"),
+                    )
+                ],
+            )
+        await self._clear_state_save(session, contact)
+        number = html.escape(parts[3], quote=False)
+        try:
+            if action == "takeover":
+                ticket = await service.take_dialog(
+                    actor_admin_id=admin.admin_id,
+                    ticket_id=ticket_id,
+                    request_id=request_id,
+                )
+                number = html.escape(ticket.public_number, quote=False)
+                message = self._t.t(locale, "admin.tickets.taken", number=number)
+            elif action == "bot":
+                ticket = await service.return_to_bot(
+                    actor_admin_id=admin.admin_id,
+                    ticket_id=ticket_id,
+                    request_id=request_id,
+                )
+                number = html.escape(ticket.public_number, quote=False)
+                message = self._t.t(locale, "admin.tickets.returned_bot", number=number)
+            else:
+                ticket = await service.close_ticket(
+                    actor_admin_id=admin.admin_id,
+                    ticket_id=ticket_id,
+                    request_id=request_id,
+                )
+                number = html.escape(ticket.public_number, quote=False)
+                message = self._t.t(locale, "admin.tickets.closed_done", number=number)
+        except SupportError as exc:
+            return await self._ticket_action_failure(
+                session, admin, ticket_id, self._ticket_error_key(exc.code)
+            )
+        return await self._ticket_card_outcome(
+            session,
+            admin,
+            ticket_id,
+            callback_answer=CallbackAnswer(text=message),
+        )
+
+    async def _ticket_action_failure(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        ticket_id: uuid.UUID,
+        key: str,
+    ) -> HandlerOutcome:
+        """Показать актуальную карточку и alert об ошибке действия."""
+        outcome = await self._ticket_card_outcome(
+            session,
+            admin,
+            ticket_id,
+            callback_answer=self._alert(admin.locale, key),
+        )
+        if outcome.replies:
+            return outcome
+        return HandlerOutcome(callback_answer=self._alert(admin.locale, key))
+
+    async def _ticket_reply_text(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        ticket_id = self._parse_uuid(state.get("ticket_id"))
+        if ticket_id is None:
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        service = SupportService(session, clock=self._clock)
+        dedup_seed = (
+            str(event.external_message_id)
+            if event.external_message_id is not None
+            else (request_id or "manual")
+        )
+        try:
+            sent = await service.send_reply(
+                actor_admin_id=admin.admin_id,
+                ticket_id=ticket_id,
+                text=text,
+                dedup_seed=dedup_seed,
+                request_id=request_id,
+            )
+        except SupportError as exc:
+            key = self._ticket_error_key(exc.code)
+            if exc.code == TICKET_REPLY_INVALID:
+                # Сессия ответа ещё активна: можно сразу прислать другой текст.
+                return HandlerOutcome(
+                    replies=[
+                        Reply(
+                            self._t.t(locale, key),
+                            self._cancel_keyboard(locale, "adm:ticket:cancel_reply"),
+                        )
+                    ]
+                )
+            await self._clear_state_save(session, contact)
+            outcome = await self._ticket_card_outcome(
+                session, admin, ticket_id, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return outcome
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._ticket_card_outcome(session, admin, ticket_id)
+        number = html.escape(sent.ticket.public_number, quote=False)
+        outcome.outbox_keys.append(sent.outbox_key)
+        outcome.delivery_followups.append(
+            DeliveryFollowUp(
+                trigger_key=sent.outbox_key,
+                conversation_id=contact.conversation_id,
+                dedup_key=(
+                    f"support:reply-result:{sent.message.id}:{admin.admin_id}"
+                ),
+                sent_text=self._t.t(
+                    locale, "admin.tickets.reply_sent", number=number
+                ),
+                undeliverable_text=self._t.t(
+                    locale, "admin.tickets.reply_undeliverable", number=number
+                ),
+                failed_text=self._t.t(
+                    locale, "admin.tickets.reply_failed", number=number
+                ),
+                conversation_message_id=sent.message.id,
+            )
+        )
         return outcome
 
     async def _list_outcome(

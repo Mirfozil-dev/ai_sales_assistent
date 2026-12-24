@@ -170,6 +170,7 @@ class ConversationMessageRepository:
         external_message_id: int | None,
         text_content: str | None,
         language_code: str | None,
+        ticket_id: uuid.UUID | None = None,
     ) -> None:
         """Записать входящее сообщение; повтор по (conversation, message_id) — no-op."""
         if external_message_id is None:
@@ -179,6 +180,7 @@ class ConversationMessageRepository:
             .values(
                 id=uuid.uuid4(),
                 conversation_id=conversation_id,
+                ticket_id=ticket_id,
                 direction=Direction.IN,
                 sender_type=SenderType.CUSTOMER,
                 external_message_id=external_message_id,
@@ -191,3 +193,35 @@ class ConversationMessageRepository:
             .on_conflict_do_nothing()
         )
         await self.session.execute(stmt)
+
+    async def list_for_ticket(
+        self, ticket_id: uuid.UUID, *, limit: int = 6
+    ) -> list[ConversationMessage]:
+        """Последние сообщения тикета в хронологическом порядке."""
+        rows = list(
+            (
+                await self.session.execute(
+                    select(ConversationMessage)
+                    .where(ConversationMessage.ticket_id == ticket_id)
+                    .order_by(
+                        ConversationMessage.created_at.desc(),
+                        ConversationMessage.id.desc(),
+                    )
+                    .limit(limit)
+                    .execution_options(populate_existing=True)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        rows.reverse()
+        return rows
+
+    async def set_delivery_status(
+        self, message_id: uuid.UUID, *, status: str
+    ) -> None:
+        await self.session.execute(
+            update(ConversationMessage)
+            .where(ConversationMessage.id == message_id)
+            .values(delivery_status=status[:32])
+        )

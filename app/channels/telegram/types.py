@@ -65,6 +65,25 @@ class CallbackAnswer:
     show_alert: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class DeliveryFollowUp:
+    """Сообщение, текст которого зависит от результата доставки другого outbox-ключа.
+
+    Например, администратору после relay-ответа клиенту нужно показать
+    ``sent`` или ``undeliverable``. Webhook доставляет основной ключ, затем
+    выбирает текст по фактическому статусу и ставит follow-up в outbox.
+    """
+
+    trigger_key: str
+    conversation_id: uuid.UUID
+    dedup_key: str
+    sent_text: str
+    undeliverable_text: str
+    failed_text: str
+    conversation_message_id: uuid.UUID | None = None
+    reply_markup: dict[str, Any] | None = None
+
+
 @dataclass(slots=True)
 class HandlerOutcome:
     replies: list[Reply] = field(default_factory=list)
@@ -74,12 +93,15 @@ class HandlerOutcome:
     # карточка заказа администратору или финальные условия клиенту). Webhook
     # доставляет их в фазе 2 вместе с ответами текущего update.
     outbox_keys: list[str] = field(default_factory=list)
+    # Follow-up сообщения, зависящие от результата доставки ключей outbox.
+    delivery_followups: list[DeliveryFollowUp] = field(default_factory=list)
 
 
 __all__ = [
     "AdminContext",
     "CallbackAnswer",
     "ContactContext",
+    "DeliveryFollowUp",
     "HandlerOutcome",
     "Reply",
 ]

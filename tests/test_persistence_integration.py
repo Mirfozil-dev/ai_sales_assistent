@@ -612,9 +612,9 @@ async def test_reply_menu_buttons_dispatch_all_sections(clean_db: Database) -> N
     ]
 
     # Заглушки разделов отвечают тем же текстом, что и inline-меню.
+    # «Помощь» реализована отдельно (тикет и human-режим).
     for update_id, key in (
         (5006, "menu.orders"),
-        (5007, "menu.support"),
         (5008, "menu.about"),
     ):
         message_id += 1

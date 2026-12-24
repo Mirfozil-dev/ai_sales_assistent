@@ -311,6 +311,50 @@
 | `admin.order.customer_accepted` | Mijoz {number} buyurtmasini qabul qildi. Holat: {status}. | Клиент принял заказ {number}. Статус: {status}. | The customer accepted order {number}. Status: {status}. | قبل العميل الطلب {number}. الحالة: {status}. |
 | `admin.order.customer_declined` | Mijoz {number} buyurtmasidan voz kechdi. Holat: {status}. | Клиент отказался от заказа {number}. Статус: {status}. | The customer declined order {number}. Status: {status}. | رفض العميل الطلب {number}. الحالة: {status}. |
 | `admin.order.revise` | Qayta ko‘rib chiqish | Пересмотреть | Revise | مراجعة |
+| `support.ticket_opened` | Murojaat {number} yaratildi. Operator shu chatda javob beradi. | Обращение {number} создано. Оператор ответит здесь в чате. | Ticket {number} created. An operator will reply here in this chat. | تم إنشاء التذكرة {number}. سيرد الموظف هنا في المحادثة. |
+| `support.client_location` | Mijoz joylashuvini yubordi | Клиент отправил геолокацию | The customer sent a location | أرسل العميل موقعه الجغرافي |
+| `support.client_non_text` | Matnsiz xabar | Сообщение без текста | Message without text | رسالة بدون نص |
+| `admin.tickets.empty` | Hozircha faol murojaatlar yo‘q. | Активных обращений нет. | No active tickets. | لا توجد تذاكر نشطة. |
+| `admin.tickets.card_title` | Murojaat {number} | Обращение {number} | Ticket {number} | التذكرة {number} |
+| `admin.tickets.status` | Holat: {status} | Статус: {status} | Status: {status} | الحالة: {status} |
+| `admin.tickets.status.open` | Ochiq | Открыт | Open | مفتوحة |
+| `admin.tickets.status.assigned` | Ishda | В работе | In progress | قيد المعالجة |
+| `admin.tickets.status.waiting_customer` | Mijoz javobini kutmoqda | Ожидает клиента | Waiting for customer | بانتظار العميل |
+| `admin.tickets.status.closed` | Yopilgan | Закрыт | Closed | مغلقة |
+| `admin.tickets.assigned` | Tayinlangan: {name} | Назначен: {name} | Assigned to: {name} | مسند إلى: {name} |
+| `admin.tickets.unassigned` | Tayinlanmagan | Не назначен | Unassigned | غير مسند |
+| `admin.tickets.client_language` | Mijoz tili: {language} | Язык клиента: {language} | Customer language: {language} | لغة العميل: {language} |
+| `admin.tickets.messages_title` | So‘nggi xabarlar: | Последние сообщения: | Latest messages: | آخر الرسائل: |
+| `admin.tickets.no_messages` | Hozircha xabarlar yo‘q. | Сообщений пока нет. | No messages yet. | لا توجد رسائل بعد. |
+| `admin.tickets.sender.customer` | Mijoz | Клиент | Customer | العميل |
+| `admin.tickets.sender.admin` | Administrator {name} | Администратор {name} | Administrator {name} | الموظف {name} |
+| `admin.tickets.sender.bot` | Bot | Бот | Bot | البوت |
+| `admin.tickets.sender.system` | Tizim | Система | System | النظام |
+| `admin.tickets.reply` | Javob berish | Ответить | Reply | الرد |
+| `admin.tickets.take` | Suhbatni olish | Взять диалог | Take over chat | تولي المحادثة |
+| `admin.tickets.return_bot` | Botga qaytarish | Вернуть боту | Return to bot | إعادة إلى البوت |
+| `admin.tickets.close` | Murojaatni yopish | Закрыть тикет | Close ticket | إغلاق التذكرة |
+| `admin.tickets.refresh` | Yangilash | Обновить | Refresh | تحديث |
+| `admin.tickets.back` | Ro‘yxatga | К списку | Back to list | العودة إلى القائمة |
+| `admin.tickets.open` | Murojaatni ochish | Открыть тикет | Open ticket | فتح التذكرة |
+| `admin.tickets.cancel_reply` | Javobni bekor qilish | Отмена ответа | Cancel reply | إلغاء الرد |
+| `admin.tickets.new_ticket` | Yangi murojaat {number}. Mijoz javob kutmoqda. | Новое обращение {number}. Клиент ждёт ответа. | New ticket {number}. The customer is waiting for a reply. | تذكرة جديدة {number}. العميل بانتظار الرد. |
+| `admin.tickets.message_from_client` | {number} murojaati bo‘yicha xabar: {text} | Сообщение по обращению {number}: {text} | Message on ticket {number}: {text} | رسالة بخصوص التذكرة {number}: {text} |
+| `admin.tickets.reply_prompt` | {number} murojaati bo‘yicha mijozga javob matnini yuboring. | Отправьте текст ответа клиенту по обращению {number}. | Send the reply text to the customer for ticket {number}. | أرسل نص الرد إلى العميل بخصوص التذكرة {number}. |
+| `admin.tickets.reply_cancelled` | Javob bekor qilindi. | Ответ отменён. | Reply cancelled. | تم إلغاء الرد. |
+| `admin.tickets.reply_sent` | {number} murojaati bo‘yicha javob mijozga yetkazildi. | Ответ по обращению {number} доставлен клиенту. | The reply for ticket {number} was delivered to the customer. | تم تسليم الرد بخصوص التذكرة {number} إلى العميل. |
+| `admin.tickets.reply_undeliverable` | {number} murojaati bo‘yicha javobni yetkazib bo‘lmadi: mijoz botni bloklagan. | Не удалось доставить ответ по обращению {number}: клиент заблокировал бота. | The reply for ticket {number} could not be delivered: the customer blocked the bot. | تعذر تسليم الرد بخصوص التذكرة {number}: قام العميل بحظر البوت. |
+| `admin.tickets.reply_failed` | {number} murojaati bo‘yicha javobni Telegram xatosi sababli yetkazib bo‘lmadi. | Не удалось доставить ответ по обращению {number} из-за ошибки Telegram. | The reply for ticket {number} could not be delivered due to a Telegram error. | تعذر تسليم الرد بخصوص التذكرة {number} بسبب خطأ في Telegram. |
+| `admin.tickets.reply_invalid` | Javob matni bo‘sh yoki juda uzun (4096 belgigacha). | Текст ответа пуст или слишком длинный (до 4096 символов). | The reply is empty or too long (up to 4096 characters). | نص الرد فارغ أو طويل جداً (حتى 4096 حرفاً). |
+| `admin.tickets.reply_session_expired` | Javob sessiyasi muddati tugadi. «Javob berish» tugmasini qayta bosing. | Сессия ответа истекла. Нажмите «Ответить» ещё раз. | The reply session has expired. Press "Reply" again. | انتهت صلاحية جلسة الرد. اضغط "الرد" مرة أخرى. |
+| `admin.tickets.reply_conflict` | Sizda {number} murojaati bo‘yicha faol javob bor. Bu murojaat bo‘yicha javobni boshlash uchun avvalgisini almashtirasizmi? | У вас уже есть активный ответ по обращению {number}. Начать ответ по этому обращению вместо него? | You already have an active reply for ticket {number}. Start replying to this ticket instead? | لديك بالفعل رد نشط على التذكرة {number}. هل تريد بدء الرد على هذه التذكرة بدلاً منه؟ |
+| `admin.tickets.reply_replace` | Javobni almashtirish | Заменить ответ | Replace reply | استبدال الرد |
+| `admin.tickets.taken` | Suhbat olindi: {number}. | Диалог взят: обращение {number}. | Chat taken over: ticket {number}. | تم تولي المحادثة: التذكرة {number}. |
+| `admin.tickets.taken_other` | Murojaatni allaqachon boshqa administrator olgan. | Обращение уже взял другой администратор. | Another administrator has already taken this ticket. | قام موظف آخر بتولي هذه التذكرة بالفعل. |
+| `admin.tickets.closed` | Murojaat yopilgan. | Обращение закрыто. | The ticket is closed. | التذكرة مغلقة. |
+| `admin.tickets.returned_bot` | Suhbat botga qaytarildi ({number}). | Диалог возвращён боту (обращение {number}). | The chat was returned to the bot (ticket {number}). | تمت إعادة المحادثة إلى البوت (التذكرة {number}). |
+| `admin.tickets.closed_done` | {number} murojaati yopildi. | Обращение {number} закрыто. | Ticket {number} closed. | تم إغلاق التذكرة {number}. |
+| `admin.tickets.list_title` | Murojaatlar | Обращения | Tickets | التذاكر |
 
 ## 10. Что проверить бизнесу перед запуском
 

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 import uuid
 from datetime import date, datetime, timedelta
@@ -39,6 +40,12 @@ from app.channels.telegram.keyboards import (
 from app.channels.telegram.order_cards import (
     notify_admins_customer_response,
     notify_admins_new_order,
+)
+from app.channels.telegram.support_cards import (
+    CONTENT_LOCATION,
+    CONTENT_OTHER,
+    notify_admins_client_message,
+    notify_admins_new_ticket,
 )
 from app.channels.telegram.types import (
     CallbackAnswer,
@@ -101,9 +108,10 @@ from app.services.ai import (
     AiPendingRequest,
 )
 from app.services.booking import BookingService
+from app.services.support import SupportService
 
 KNOWN_CLIENT_COMMANDS = frozenset(
-    {"start", "menu", "order", "language", "help", "cancel", "privacy"}
+    {"start", "menu", "order", "language", "help", "cancel", "privacy", "support"}
 )
 AI_FREE_TEXT_STATES = frozenset({FlowState.IDLE, FlowState.BROWSING, FlowState.CART})
 AI_DECLINED_KEY = "ai_declined_version"
@@ -303,10 +311,11 @@ class BotHandler:
             return HandlerOutcome(replies=[self._language_chooser()])
 
         locale = contact.locale
-        await self._log_incoming(session, event, contact, locale)
 
         if contact.handling_mode is HandlingMode.HUMAN:
-            return HandlerOutcome()
+            return await self._handle_human_message(session, event, contact, locale)
+
+        await self._log_incoming(session, event, contact, locale)
 
         if event.location is not None:
             if (
@@ -328,12 +337,14 @@ class BotHandler:
 
         command = parse_command(event.text)
         if command is not None:
-            return await self._handle_command(session, command, contact, locale)
+            return await self._handle_command(
+                session, command, contact, locale, event=event
+            )
 
         reply_action = self._reply_menu_action(locale, event.text)
         if reply_action is not None:
             return await self._handle_reply_menu_action(
-                session, reply_action, contact, locale
+                session, reply_action, contact, locale, event=event
             )
 
         if contact.flow_state is FlowState.ENTERING_LOCATION:
@@ -354,6 +365,8 @@ class BotHandler:
         command: str,
         contact: ContactContext,
         locale: str,
+        *,
+        event: InboundEvent,
     ) -> HandlerOutcome:
         if command == "start":
             await self._reset_flow(
@@ -406,11 +419,106 @@ class BotHandler:
             )
         if command == "privacy":
             return await self._privacy_outcome(session, contact, locale)
+        if command == "support":
+            return await self._support_outcome(session, event, contact, locale)
         return HandlerOutcome(
             replies=[
                 Reply(self._t.t(locale, "error.unknown_command"), self._menu(locale))
             ]
         )
+
+    # ---------- Поддержка: тикет и human takeover ----------
+
+    async def _support_outcome(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        """Кнопка «Нужен человек» / ``/support``: тикет, human и уведомление админов."""
+        await self._reset_flow(
+            session,
+            contact,
+            clear_cart=False,
+            state=FlowState.SUPPORT,
+            reason="support_request",
+        )
+        service = SupportService(session, clock=self._clock)
+        opened = await service.open_ticket_for_client(
+            customer_id=contact.customer_id,
+            conversation_id=contact.conversation_id,
+            request_id=f"update:{event.update_id}",
+        )
+        number = html.escape(opened.ticket.public_number, quote=False)
+        outbox_keys: list[str] = []
+        if opened.notify:
+            outbox_keys = await notify_admins_new_ticket(
+                session,
+                self._t,
+                ticket=opened.ticket,
+                bot_id=event.bot_id,
+                now=self._now(),
+            )
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    self._t.t(locale, "support.ticket_opened", number=number),
+                    self._reply_menu(locale),
+                )
+            ],
+            outbox_keys=outbox_keys,
+        )
+
+    async def _handle_human_message(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        """В human-режиме бот молчит и не зовёт AI: сообщение клиента — админам."""
+        service = SupportService(session, clock=self._clock)
+        ticket = await service.get_open_ticket_for_conversation(
+            contact.conversation_id
+        )
+        outbox_keys: list[str] = []
+        if ticket is None:
+            opened = await service.open_ticket_for_client(
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                request_id=f"update:{event.update_id}",
+            )
+            ticket = opened.ticket
+            if opened.notify:
+                outbox_keys.extend(
+                    await notify_admins_new_ticket(
+                        session,
+                        self._t,
+                        ticket=ticket,
+                        bot_id=event.bot_id,
+                        now=self._now(),
+                    )
+                )
+        else:
+            ticket = await service.record_customer_activity(ticket)
+        await self._log_incoming(
+            session, event, contact, locale, ticket_id=ticket.id
+        )
+        content_kind = CONTENT_LOCATION if event.location is not None else CONTENT_OTHER
+        outbox_keys.extend(
+            await notify_admins_client_message(
+                session,
+                self._t,
+                ticket=ticket,
+                text=event.text,
+                content_kind=content_kind,
+                external_message_id=event.external_message_id,
+                bot_id=event.bot_id,
+                now=self._now(),
+            )
+        )
+        return HandlerOutcome(outbox_keys=outbox_keys)
 
     async def _cancel_command(
         self,
@@ -787,6 +895,13 @@ class BotHandler:
                 ],
             )
 
+        if token == "menu:support":
+            outcome = await self._support_outcome(
+                session, event, contact, locale
+            )
+            outcome.callback_answer = CallbackAnswer()
+            return outcome
+
         if token in MENU_SECTION_CALLBACKS:
             if token in {"menu:order", "menu:catalog"}:
                 await self._reset_flow(
@@ -989,7 +1104,11 @@ class BotHandler:
         action: str,
         contact: ContactContext,
         locale: str,
+        *,
+        event: InboundEvent,
     ) -> HandlerOutcome:
+        if action == "support":
+            return await self._support_outcome(session, event, contact, locale)
         if action == "order":
             return await self._continue_order(session, contact, locale)
         if action == "catalog":
@@ -1020,7 +1139,7 @@ class BotHandler:
                     )
                 ]
             )
-        # «Мои заказы», «Помощь», «О нас» — заглушки, как и в inline-меню.
+        # «Мои заказы» и «О нас» — заглушки, как и в inline-меню.
         await self._reset_flow(
             session,
             contact,
@@ -2458,6 +2577,8 @@ class BotHandler:
         event: InboundEvent,
         contact: ContactContext,
         language_code: str | None,
+        *,
+        ticket_id: uuid.UUID | None = None,
     ) -> None:
         """Записать входящее сообщение в журнал; повтор по message_id — no-op."""
         if event.external_message_id is None:
@@ -2467,6 +2588,7 @@ class BotHandler:
             external_message_id=event.external_message_id,
             text_content=event.text,
             language_code=language_code,
+            ticket_id=ticket_id,
         )
 
     def _language_chooser(self) -> Reply:

@@ -32,9 +32,12 @@ from app.channels.base import EventType, InboundEvent, MessagingPort
 from app.channels.telegram.client import TelegramAPIError
 from app.channels.telegram.handlers import BotHandler, CallbackAnswer, ContactContext
 from app.channels.telegram.normalize import normalize_update
-from app.channels.telegram.types import AdminContext
+from app.channels.telegram.types import AdminContext, DeliveryFollowUp
 from app.db.repositories.admin_users import AdminUserRepository
-from app.db.repositories.conversations import ConversationRepository
+from app.db.repositories.conversations import (
+    ConversationMessageRepository,
+    ConversationRepository,
+)
 from app.db.repositories.customers import CustomerRepository
 from app.db.repositories.outbox import OutboxRepository
 from app.db.repositories.telegram_updates import TelegramUpdateRepository
@@ -302,12 +305,58 @@ class WebhookProcessor:
                     "uncertain": report.uncertain,
                 },
             )
+        if outcome.delivery_followups:
+            follow_keys = await self._enqueue_followups(
+                outcome.delivery_followups, report.results
+            )
+            if follow_keys:
+                await deliverer.deliver_keys(follow_keys)
 
         # ---------- Фаза 3: update done и освобождение lease диалога ----------
         async with self._session_factory() as session:
             await TelegramUpdateRepository(session).mark_done(event.update_id)
             await ConversationRepository(session).release_lease(conversation_id)
             await session.commit()
+
+    async def _enqueue_followups(
+        self,
+        followups: list[DeliveryFollowUp],
+        results: dict[str, str],
+    ) -> list[str]:
+        """Поставить в outbox сообщения по фактическому статусу доставки.
+
+        Relay-ответ клиенту и уведомление администратору о результате
+        (``sent``/``undeliverable``) разделены, чтобы внешний вызов не шёл
+        внутри транзакции, а статус в ``conversation_messages`` совпадал с
+        фактической доставкой.
+        """
+        assert self._session_factory is not None
+        keys: list[str] = []
+        async with self._session_factory() as session:
+            outbox = OutboxRepository(session)
+            messages = ConversationMessageRepository(session)
+            for followup in followups:
+                status = results.get(followup.trigger_key)
+                if status == "sent":
+                    text = followup.sent_text
+                elif status == "undeliverable":
+                    text = followup.undeliverable_text
+                else:
+                    text = followup.failed_text
+                await outbox.enqueue(
+                    conversation_id=followup.conversation_id,
+                    dedup_key=followup.dedup_key,
+                    text=text,
+                    reply_markup=followup.reply_markup,
+                )
+                if followup.conversation_message_id is not None:
+                    await messages.set_delivery_status(
+                        followup.conversation_message_id,
+                        status=status or "failed",
+                    )
+                keys.append(followup.dedup_key)
+            await session.commit()
+        return keys
 
     async def _decide_ai(self, request: AiPendingRequest) -> AiDecision:
         assert self._ai_service is not None

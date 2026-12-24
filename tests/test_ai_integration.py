@@ -1301,7 +1301,7 @@ async def test_ai_is_not_called_in_human_mode(clean_db: Database) -> None:
         await session.commit()
 
     replies = await driver.text("hello")
-    assert replies == []
+    assert [message for message in replies if message.chat_id == chat_id] == []
     assert provider.extract_calls == []
     replies, answers = await driver.cb("menu:order")
     assert replies == []

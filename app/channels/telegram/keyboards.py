@@ -689,3 +689,101 @@ def admin_order_delivery_keyboard(
         ]
     )
     return {"inline_keyboard": rows}
+
+
+# ---------- Поддержка: тикеты ----------
+
+TICKETS_LIST_CALLBACK = "adm:tickets"
+TICKET_CALLBACK_PREFIX = "adm:ticket:"
+
+
+def admin_tickets_list_keyboard(
+    translator: Translator,
+    locale: str,
+    tickets: list[tuple[str, str]],
+    *,
+    menu_callback: str = ADMIN_MENU_BACK,
+) -> dict[str, Any]:
+    """Список обращений: кнопка на каждый тикет и возврат в меню."""
+    rows: list[list[dict[str, str]]] = [
+        [{"text": label, "callback_data": callback}]
+        for label, callback in tickets
+    ]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": menu_callback,
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_ticket_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    ticket_id: str,
+    can_reply: bool,
+    can_take: bool,
+    can_return_bot: bool,
+    can_close: bool,
+) -> dict[str, Any]:
+    """Карточка тикета: ответ, взятие диалога, возврат боту, закрытие."""
+    rows: list[list[dict[str, str]]] = []
+    first: list[dict[str, str]] = []
+    if can_reply:
+        first.append(
+            {
+                "text": translator.t(locale, "admin.tickets.reply"),
+                "callback_data": f"adm:ticket:reply:{ticket_id}",
+            }
+        )
+    if can_take:
+        first.append(
+            {
+                "text": translator.t(locale, "admin.tickets.take"),
+                "callback_data": f"adm:ticket:takeover:{ticket_id}",
+            }
+        )
+    if first:
+        rows.append(first)
+    second: list[dict[str, str]] = []
+    if can_return_bot:
+        second.append(
+            {
+                "text": translator.t(locale, "admin.tickets.return_bot"),
+                "callback_data": f"adm:ticket:bot:{ticket_id}",
+            }
+        )
+    if can_close:
+        second.append(
+            {
+                "text": translator.t(locale, "admin.tickets.close"),
+                "callback_data": f"adm:ticket:close:{ticket_id}",
+            }
+        )
+    if second:
+        rows.append(second)
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.tickets.refresh"),
+                "callback_data": f"adm:ticket:view:{ticket_id}",
+            },
+            {
+                "text": translator.t(locale, "admin.tickets.back"),
+                "callback_data": TICKETS_LIST_CALLBACK,
+            },
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": ADMIN_MENU_BACK,
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}

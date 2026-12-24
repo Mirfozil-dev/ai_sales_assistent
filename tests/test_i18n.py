@@ -34,7 +34,7 @@ def test_catalogs_have_same_keys_and_no_validation_errors() -> None:
     assert tuple(catalogs) == SUPPORTED_LOCALES
     assert validate_catalogs(catalogs) == []
     sizes = {len(catalog) for catalog in catalogs.values()}
-    assert sizes == {248}
+    assert sizes == {292}
 
 
 def test_catalog_keys_match_docs_table() -> None:

@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -43,6 +43,8 @@ class DeliveryReport:
     undeliverable: int = 0
     uncertain: int = 0
     skipped: int = 0
+    # dedup_key → итоговый статус доставки (для follow-up уведомлений).
+    results: dict[str, str] = field(default_factory=dict)
 
 
 class OutboxDeliverer:
@@ -60,8 +62,8 @@ class OutboxDeliverer:
         ``sending``-строки, оставшиеся с прошлой попытки, помечаются
         ``uncertain`` и не переотправляются.
         """
-        pending_ids, uncertain = await self._prepare(update_id)
-        return await self._deliver(pending_ids, uncertain)
+        pending, results, uncertain = await self._prepare(update_id)
+        return await self._deliver(pending, results, uncertain)
 
     async def deliver_keys(self, keys: Sequence[str]) -> DeliveryReport:
         """Доставить ``pending``-сообщения с указанными ``dedup_key``.
@@ -72,11 +74,14 @@ class OutboxDeliverer:
         """
         if not keys:
             return DeliveryReport()
-        pending_ids, uncertain = await self._prepare_keys(keys)
-        return await self._deliver(pending_ids, uncertain)
+        pending, results, uncertain = await self._prepare_keys(keys)
+        return await self._deliver(pending, results, uncertain)
 
     async def _deliver(
-        self, pending_ids: list[uuid.UUID], uncertain: int
+        self,
+        pending: list[tuple[uuid.UUID, str]],
+        results: dict[str, str],
+        uncertain: int = 0,
     ) -> DeliveryReport:
         counters = {
             "sent": 0,
@@ -86,61 +91,63 @@ class OutboxDeliverer:
             "skipped": 0,
         }
 
-        for message_id in pending_ids:
+        for message_id, dedup_key in pending:
             payload = await self._begin_sending(message_id)
             if payload is None:
                 counters["skipped"] += 1
+                results[dedup_key] = "skipped"
                 continue
             outcome = await self._send(payload)
             await self._finish(message_id, outcome)
-            counters[outcome[0]] += 1
+            status = outcome[0]
+            counters[status] += 1
+            results[dedup_key] = status
 
-        return DeliveryReport(**counters)
+        return DeliveryReport(**counters, results=results)
 
-    async def _prepare(self, update_id: int) -> tuple[list[uuid.UUID], int]:
+    async def _prepare(
+        self, update_id: int
+    ) -> tuple[list[tuple[uuid.UUID, str]], dict[str, str], int]:
         """Отделить оставшиеся ``sending`` (→ ``uncertain``) от ``pending``."""
         async with self._session_factory() as session:
             repo = OutboxRepository(session)
             rows = await repo.list_for_update(update_id)
-            pending: list[uuid.UUID] = []
-            uncertain = 0
-            for row in rows:
-                if row.status is OutboundStatus.SENDING:
-                    await repo.mark_status(
-                        row.id, OutboundStatus.UNCERTAIN, error_code="stale_sending"
-                    )
-                    logger.warning(
-                        "outbox_stale_sending_marked_uncertain",
-                        extra={"outbox_id": str(row.id)},
-                    )
-                    uncertain += 1
-                elif row.status is OutboundStatus.PENDING:
-                    pending.append(row.id)
+            pending, results, uncertain = await self._classify(rows, repo)
             await session.commit()
-        return pending, uncertain
+        return pending, results, uncertain
 
     async def _prepare_keys(
         self, keys: Sequence[str]
-    ) -> tuple[list[uuid.UUID], int]:
+    ) -> tuple[list[tuple[uuid.UUID, str]], dict[str, str], int]:
         async with self._session_factory() as session:
             repo = OutboxRepository(session)
             rows = await repo.list_for_keys(keys)
-            pending: list[uuid.UUID] = []
-            uncertain = 0
-            for row in rows:
-                if row.status is OutboundStatus.SENDING:
-                    await repo.mark_status(
-                        row.id, OutboundStatus.UNCERTAIN, error_code="stale_sending"
-                    )
-                    logger.warning(
-                        "outbox_stale_sending_marked_uncertain",
-                        extra={"outbox_id": str(row.id)},
-                    )
-                    uncertain += 1
-                elif row.status is OutboundStatus.PENDING:
-                    pending.append(row.id)
+            pending, results, uncertain = await self._classify(rows, repo)
             await session.commit()
-        return pending, uncertain
+        return pending, results, uncertain
+
+    async def _classify(
+        self, rows: Sequence[OutboundMessageRow], repo: OutboxRepository
+    ) -> tuple[list[tuple[uuid.UUID, str]], dict[str, str], int]:
+        pending: list[tuple[uuid.UUID, str]] = []
+        results: dict[str, str] = {}
+        stale = 0
+        for row in rows:
+            if row.status is OutboundStatus.SENDING:
+                await repo.mark_status(
+                    row.id, OutboundStatus.UNCERTAIN, error_code="stale_sending"
+                )
+                logger.warning(
+                    "outbox_stale_sending_marked_uncertain",
+                    extra={"outbox_id": str(row.id)},
+                )
+                results[row.dedup_key] = "uncertain"
+                stale += 1
+            elif row.status is OutboundStatus.PENDING:
+                pending.append((row.id, row.dedup_key))
+            else:
+                results[row.dedup_key] = row.status.value
+        return pending, results, stale
 
     async def _begin_sending(self, message_id: uuid.UUID) -> OutboundMessage | None:
         """Атомарно перевести ``pending → sending`` и вернуть payload."""

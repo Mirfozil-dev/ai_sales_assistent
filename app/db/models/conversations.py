@@ -167,6 +167,9 @@ class ConversationMessage(Base):
     sender_type: Mapped[SenderType] = mapped_column(
         enum_column(SenderType, "sender_type"), nullable=False
     )
+    sender_admin_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("admin_users.id", ondelete="RESTRICT")
+    )
     external_message_id: Mapped[int | None] = mapped_column(BigInteger)
     reply_to_external_message_id: Mapped[int | None] = mapped_column(BigInteger)
     text_content: Mapped[str | None] = mapped_column(Text)

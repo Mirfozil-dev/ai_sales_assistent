@@ -418,10 +418,10 @@ async def test_admin_menu_and_actions_are_filtered_by_role(clean_db: Database) -
     replies, answers = await operator_driver.cb("adm:orders")
     assert answers[0]["text"] is None
     assert replies[0].text == t.t("en", "admin.order.list_empty")
-    # Раздел, доступный роли, но ещё не реализованный, отвечает alert-ом.
+    # Раздел «Обращения» реализован: operator видит пустой список назначенных.
     replies, answers = await operator_driver.cb("adm:tickets")
-    assert replies == []
-    assert answers[0]["text"] == t.t("en", "admin.section_unavailable")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "admin.tickets.empty")
 
     # Неизвестный/чужой callback под adm: не даёт прав.
     replies, answers = await Driver(driver.processor, messaging, 7102).cb(
