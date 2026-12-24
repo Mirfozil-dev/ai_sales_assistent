@@ -56,6 +56,7 @@ usage() {
                      тесты с PostgreSQL (ВНИМАНИЕ: очищают таблицы локальной БД).
   doctor             Проверить .venv, .env, токен бота, доступность БД, ревизию миграций
                      и связь с Telegram API (без вывода секретов).
+  ai-check           Проверить подключение Gemini: один тестовый запрос extract и FAQ.
   help               Эта справка.
 
 Примеры:
@@ -171,6 +172,15 @@ async def main() -> None:
         "  TELEGRAM_BOT_TOKEN: "
         + (f"задан (bot_id={settings.telegram_bot_id})" if token_ok else "заглушка/неверный формат")
     )
+    if settings.ai_enabled:
+        configured = settings.configured_ai_providers()
+        names = ", ".join(configured) if configured else "нет"
+        print(
+            f"  AI: включён (настроенные провайдеры: {names}; "
+            f"модель Gemini: {settings.gemini_model})"
+        )
+    else:
+        print("  AI: выключен (AI_ENABLED=false)")
 
     database = Database.from_settings(settings)
     try:
@@ -363,6 +373,12 @@ cmd_test() {
   fi
 }
 
+cmd_ai_check() {
+  require_venv
+  info "Проверяю AI (Gemini) тестовым запросом (ключ не печатается)..."
+  "$VENV_PY" scripts/check_ai.py
+}
+
 cmd_setup() {
   ensure_env_file
   ensure_venv
@@ -405,6 +421,9 @@ case "${1:-help}" in
     ;;
   doctor)
     cmd_doctor
+    ;;
+  ai-check)
+    cmd_ai_check
     ;;
   test)
     shift

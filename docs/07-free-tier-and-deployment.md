@@ -126,7 +126,7 @@ Leapcell Hobby — бесплатный serverless-хостинг, но он н�
 | `AI_ENABLED` | `true` в целевом режиме; `false` — только аварийное отключение |
 | `AI_PROVIDER_CHAIN` | `gemini,cloudflare,groq` |
 | `AI_PROVIDER_CHAIN_VERSION` | Версия состава провайдеров; входит в согласие клиента |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Ключ проекта без биллинга и выбранная модель (стартовый кандидат — Gemini 2.5 Flash, проверить в spike) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Ключ проекта без биллинга и выбранная модель (стартовый кандидат — Gemini 3.5 Flash Lite, проверить в spike) |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL` | Резервный провайдер; токен — секрет; модель без paid-only |
 | `GROQ_API_KEY`, `GROQ_MODEL` | Второй резерв; ключ — секрет |
 | `AI_DAILY_REQUEST_LIMIT`, `AI_RPM_LIMIT`, `AI_TOTAL_TIMEOUT_MS` | Собственный бюджет и общий таймаут цепочки |

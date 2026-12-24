@@ -1,0 +1,294 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from typing import Any
+
+import httpx
+import pytest
+
+from app.ai.base import AIProvider, CatalogHint, ExtractionResult, FaqMatchResult, FaqSnippet
+from app.ai.factory import build_ai_chain
+from app.ai.gemini import GeminiProvider, GeminiProviderError
+from app.config import Settings
+
+TOKEN = "AQ.test-secret-key"
+MODEL = "gemini-3.5-flash-lite"
+HINT = CatalogHint(product_id="beef", sku="samosa_beef", name="Beef samosa", pack_size=4)
+SNIPPET = FaqSnippet(
+    knowledge_entry_id="faq-payment",
+    question="Как оплатить?",
+    answer="Оплата наличными при получении.",
+)
+EXTRACTION_JSON = {
+    "intent": "cart_add",
+    "confidence": 0.9,
+    "product_id": "beef",
+    "quantity": 2,
+    "fulfillment_mode": "pickup",
+    "requested_date": "2026-12-25",
+    "language": "ru",
+}
+FAQ_JSON = {"knowledge_entry_id": "faq-payment", "confidence": 0.8}
+
+
+def _gemini_response(payload: Any, *, status_code: int = 200) -> httpx.Response:
+    text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+    return httpx.Response(
+        status_code,
+        json={
+            "candidates": [
+                {
+                    "content": {"role": "model", "parts": [{"text": text}]},
+                    "finishReason": "STOP",
+                }
+            ]
+        },
+    )
+
+
+def _provider(handler: Any) -> GeminiProvider:
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return GeminiProvider(TOKEN, MODEL, http_client=http)
+
+
+async def test_provider_extract_sends_key_header_and_validates_result() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["headers"] = dict(request.headers)
+        seen["body"] = json.loads(request.content)
+        # Мыслящие части ответа не должны попадать в JSON.
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal thoughts", "thought": True},
+                                {"text": json.dumps(EXTRACTION_JSON)},
+                            ]
+                        },
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    provider = _provider(handler)
+    try:
+        result = await provider.extract(
+            "Две упаковки говядины", "ru", ["cart_add", "other"], [HINT]
+        )
+    finally:
+        await provider.close()
+
+    assert result == ExtractionResult.model_validate(EXTRACTION_JSON)
+    assert isinstance(provider, AIProvider)
+    assert seen["url"] == (
+        f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+    )
+    assert seen["headers"]["x-goog-api-key"] == TOKEN
+    assert "authorization" not in seen["headers"]
+    body = seen["body"]
+    assert "systemInstruction" in body
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+    assert body["generationConfig"]["temperature"] == 0.0
+    assert TOKEN not in json.dumps(body)
+    user_payload = json.loads(body["contents"][0]["parts"][0]["text"])
+    assert user_payload["text"] == "Две упаковки говядины"
+    assert user_payload["locale"] == "ru"
+    assert user_payload["allowed_intents"] == ["cart_add", "other"]
+    assert user_payload["catalog"] == [
+        {"product_id": "beef", "sku": "samosa_beef", "name": "Beef samosa", "pack_size": 4}
+    ]
+
+
+async def test_provider_accepts_code_fenced_json_and_faq_match() -> None:
+    faq = json.dumps(FAQ_JSON)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _gemini_response(f"```json\n{faq}\n```")
+
+    provider = _provider(handler)
+    try:
+        result = await provider.match_faq("Можно оплатить картой?", "ru", [SNIPPET])
+    finally:
+        await provider.close()
+    assert result == FaqMatchResult(knowledge_entry_id="faq-payment", confidence=0.8)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json at all",
+        "[]",
+        json.dumps({**EXTRACTION_JSON, "extra_field": "boom"}),
+        json.dumps({**EXTRACTION_JSON, "confidence": 2.0}),
+        json.dumps({**EXTRACTION_JSON, "quantity": 0}),
+        json.dumps({key: value for key, value in EXTRACTION_JSON.items() if key != "intent"}),
+    ],
+)
+async def test_provider_returns_none_for_malformed_extraction(payload: str) -> None:
+    provider = _provider(lambda request: _gemini_response(payload))
+    try:
+        result = await provider.extract("текст", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    assert result is None
+
+
+async def test_provider_returns_none_for_empty_or_blocked_candidates() -> None:
+    responses = [
+        httpx.Response(200, json={"candidates": []}),
+        httpx.Response(200, json={"candidates": [{"finishReason": "SAFETY"}]}),
+        _gemini_response("   "),
+    ]
+    for response in responses:
+        provider = _provider(lambda request, item=response: item)
+        try:
+            assert await provider.extract("текст", "ru", ["cart_add"], [HINT]) is None
+        finally:
+            await provider.close()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_code"),
+    [(429, "rate_limited"), (500, "unavailable"), (503, "unavailable"), (400, "invalid_request")],
+)
+async def test_provider_raises_typed_error_without_secret(
+    status_code: int, expected_code: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code,
+            json={"error": {"code": status_code, "message": f"bad key {TOKEN}"}},
+        )
+
+    provider = _provider(handler)
+    try:
+        with pytest.raises(GeminiProviderError) as exc_info:
+            await provider.extract("текст", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    assert exc_info.value.code == expected_code
+    assert exc_info.value.status_code == status_code
+    assert TOKEN not in str(exc_info.value)
+
+
+async def test_provider_timeout_and_transport_errors_are_typed() -> None:
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    provider = _provider(timeout_handler)
+    try:
+        with pytest.raises(GeminiProviderError) as exc_info:
+            await provider.extract("текст", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    assert exc_info.value.code == "timeout"
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    provider = _provider(transport_handler)
+    try:
+        with pytest.raises(GeminiProviderError) as exc_info:
+            await provider.match_faq("вопрос", "ru", [SNIPPET])
+    finally:
+        await provider.close()
+    assert exc_info.value.code == "transport_error"
+
+
+def test_provider_rejects_empty_key_or_model() -> None:
+    with pytest.raises(ValueError):
+        GeminiProvider("   ", MODEL)
+    with pytest.raises(ValueError):
+        GeminiProvider(TOKEN, " ")
+
+
+def _settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "_env_file": None,
+        "ai_enabled": True,
+        "ai_provider_chain": "gemini,cloudflare,groq",
+        "gemini_api_key": TOKEN,
+        "gemini_model": MODEL,
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def test_factory_builds_gemini_chain_only_when_key_configured() -> None:
+    chain = build_ai_chain(_settings())
+    assert chain.active_provider_names == ("gemini",)
+    assert isinstance(chain.providers[0], GeminiProvider)
+
+    disabled = build_ai_chain(_settings(ai_enabled=False))
+    assert disabled.active_provider_names == ()
+
+    no_key = build_ai_chain(_settings(gemini_api_key="replace-with-gemini-api-key"))
+    assert no_key.active_provider_names == ()
+
+    not_in_chain = build_ai_chain(_settings(ai_provider_chain="cloudflare,groq"))
+    assert not_in_chain.active_provider_names == ()
+
+
+async def test_factory_chain_extracts_through_gemini_mock() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _gemini_response(json.dumps(EXTRACTION_JSON))
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    chain = build_ai_chain(_settings(), http_client=http)
+    try:
+        result = await chain.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+    finally:
+        await chain.aclose()
+        await http.aclose()
+    assert result is not None
+    assert result.product_id == "beef"
+    assert result.quantity == 2
+
+
+async def test_factory_chain_returns_none_when_provider_fails() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(503, json={"error": {"code": 503, "message": "high demand"}})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    chain = build_ai_chain(_settings(), http_client=http)
+    try:
+        result = await chain.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+        faq = await chain.match_faq("вопрос", "ru", [SNIPPET])
+    finally:
+        await chain.aclose()
+        await http.aclose()
+    assert result is None
+    assert faq is None
+    assert len(calls) == 2
+    assert chain.active_provider_names == ("gemini",)
+
+
+async def test_provider_handles_valid_faq_result_none_for_unknown_shape() -> None:
+    payloads = [
+        json.dumps({"knowledge_entry_id": "faq-payment", "confidence": 0.8}),
+        json.dumps({"knowledge_entry_id": "faq-payment"}),
+        json.dumps({"knowledge_entry_id": "faq-payment", "confidence": "high"}),
+        "[]",
+    ]
+    expected: Sequence[FaqMatchResult | None] = [
+        FaqMatchResult(knowledge_entry_id="faq-payment", confidence=0.8),
+        None,
+        None,
+        None,
+    ]
+    for payload, want in zip(payloads, expected, strict=True):
+        provider = _provider(lambda request, value=payload: _gemini_response(value))
+        try:
+            assert await provider.match_faq("вопрос", "ru", [SNIPPET]) == want
+        finally:
+            await provider.close()

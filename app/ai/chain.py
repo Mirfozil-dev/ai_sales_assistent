@@ -94,6 +94,13 @@ class AIChain:
     def active_provider_names(self) -> tuple[str, ...]:
         return tuple(provider.name for provider in self._providers)
 
+    async def aclose(self) -> None:
+        """Закрыть HTTP-клиенты провайдеров, если они их держат."""
+        for provider in self._providers:
+            close = getattr(provider, "close", None)
+            if close is not None:
+                await close()
+
     async def _run(
         self,
         operation: str,

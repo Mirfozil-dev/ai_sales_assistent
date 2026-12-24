@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.ai.factory import build_ai_chain
 from app.channels.telegram.client import TelegramAPIClient
 from app.channels.telegram.handlers import BotHandler
 from app.channels.telegram.webhook import WebhookProcessor
@@ -46,6 +47,9 @@ def create_app(
         database = Database.from_settings(resolved_settings)
         app.state.settings = resolved_settings
         app.state.database = database
+        # AI-цепочка собрана из настроек; обработчики подключат её на этапе AI.
+        # Провайдеры без ключей пропускаются, цепочка уходит в DisabledProvider.
+        app.state.ai_chain = build_ai_chain(resolved_settings)
         telegram_client: TelegramAPIClient | None = None
         if webhook_processor is not None:
             processor = webhook_processor
@@ -66,6 +70,7 @@ def create_app(
         try:
             yield
         finally:
+            await app.state.ai_chain.aclose()
             if telegram_client is not None:
                 await telegram_client.close()
             await database.dispose()

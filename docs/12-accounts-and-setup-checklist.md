@@ -135,7 +135,7 @@ openssl rand -hex 32
 3. Убедитесь, что в проекте **не подключён биллинг** (Google Cloud → Billing: аккаунт не привязан). Ключ должен быть создан в проекте без биллинга.
 4. Слева/в меню выберите **Get API key → Create API key** (можно создать новый проект или выбрать существующий без биллинга).
 5. Скопируйте ключ вида `AIza...` → **`GEMINI_API_KEY`**.
-6. **`GEMINI_MODEL`** — стартово `gemini-2.5-flash` (если модель недоступна в вашем регионе/проекте, укажите доступную flash-модель; окончательно выберется на spike). Ключ и модель — в Render env.
+6. **`GEMINI_MODEL`** — стартово `gemini-3.5-flash-lite` (если модель недоступна в вашем регионе/проекте, укажите доступную flash-модель; окончательно выберется на spike). Ключ и модель — в Render env.
 
 ### 7.2. Cloudflare Workers AI (резерв №1)
 
@@ -171,7 +171,7 @@ openssl rand -hex 32
 | `AI_PROVIDER_CHAIN` | `gemini,cloudflare,groq` | Да |
 | `AI_PROVIDER_CHAIN_VERSION` | `v1` (увеличивать при смене состава провайдеров) | Да |
 | `GEMINI_API_KEY` | Ключ из AI Studio (раздел 7.1) | Да |
-| `GEMINI_MODEL` | `gemini-2.5-flash` (или доступная flash-модель) | Да |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` (или доступная flash-модель) | Да |
 | `CLOUDFLARE_ACCOUNT_ID` | Account ID Cloudflare (раздел 7.2) | Если подключён резерв |
 | `CLOUDFLARE_API_TOKEN` | Токен Workers AI (раздел 7.2) | Если подключён резерв |
 | `CLOUDFLARE_MODEL` | Модель Workers AI, выбранная на spike | Если подключён резерв |

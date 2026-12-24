@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     ai_provider_chain_version: str = "v1"
     ai_policy_version: str = "v1"
     gemini_api_key: str = f"{PLACEHOLDER_PREFIX}gemini-api-key"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     cloudflare_account_id: str = f"{PLACEHOLDER_PREFIX}cloudflare-account-id"
     cloudflare_api_token: str = f"{PLACEHOLDER_PREFIX}cloudflare-api-token"
     cloudflare_model: str = f"{PLACEHOLDER_PREFIX}cloudflare-model"

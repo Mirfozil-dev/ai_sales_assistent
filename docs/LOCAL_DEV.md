@@ -63,7 +63,8 @@ tail -f .run/polling.log      # смотреть лог
 | `stop` | Останавливает фоновые `polling`/`web`, запущенные скриптом (по pid-файлам в `.run/`). |
 | `test` | `ruff check app tests scripts alembic` + unit-тесты. |
 | `test --integration` | Плюс интеграционные тесты с PostgreSQL. **Внимание:** они очищают таблицы локальной БД (`TRUNCATE ... CASCADE`). |
-| `doctor` | Проверяет `.venv`, `.env`, токен, доступность PostgreSQL, ревизию миграций, `getMe` и наличие webhook. Секреты не печатает. |
+| `doctor` | Проверяет `.venv`, `.env`, токен, доступность PostgreSQL, ревизию миграций, `getMe`, наличие webhook и настроенных AI-провайдеров. Секреты не печатает. |
+| `ai-check` | Делает один тестовый запрос к Gemini (`extract` и `match_faq`) и печатает результат. Ключ не выводится. |
 | `help` | Справка по командам. |
 
 Скрипт всегда направляет приложение и миграции на **локальную** БД:
@@ -99,7 +100,9 @@ DATABASE_URL=postgresql+asyncpg://samsa:samsa@localhost:5432/samsa
 - `BOOTSTRAP_OWNER_TELEGRAM_ID` — числовой Telegram ID (узнать через @userinfobot).
   Для обычного клиентского теста можно оставить `0`.
 - AI-ключи для локального запуска не нужны: текущий клиентский сценарий (язык, каталог,
-  корзина, календарь, заказ) работает без внешних AI-вызовов.
+  корзина, календарь, заказ) работает без внешних AI-вызовов. Чтобы проверить Gemini,
+  впишите `GEMINI_API_KEY` (и при необходимости `GEMINI_MODEL=gemini-3.5-flash-lite`) в
+  `.env` и выполните `./scripts/local.sh ai-check`.
 - Сгенерировать секреты: `python scripts/generate_secrets.py`.
 
 ## Ручной запуск (без скрипта)
