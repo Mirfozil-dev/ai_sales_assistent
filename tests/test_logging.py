@@ -24,6 +24,7 @@ def test_json_formatter_outputs_fields_and_hides_exception_text() -> None:
     )
     record.fields = ["telegram_bot_token"]
     record.status_code = 503
+    record.error_code = "unavailable"
 
     raw = JsonFormatter().format(record)
     payload = json.loads(raw)
@@ -34,5 +35,6 @@ def test_json_formatter_outputs_fields_and_hides_exception_text() -> None:
     assert payload["error_type"] == "RuntimeError"
     assert payload["fields"] == ["telegram_bot_token"]
     assert payload["status_code"] == 503
+    assert payload["error_code"] == "unavailable"
     assert "secret@example.com" not in raw
     assert "must not leak" not in raw

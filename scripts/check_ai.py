@@ -1,4 +1,4 @@
-"""Быстрая проверка подключения AI (Gemini) без запуска бота.
+"""Быстрая проверка подключения AI-провайдеров без запуска бота.
 
 Запуск:
     python scripts/check_ai.py
@@ -29,11 +29,16 @@ async def _run() -> int:
         )
         if not chain.active_provider_names:
             print(
-                "Нет активных AI-провайдеров: проверьте GEMINI_API_KEY и AI_PROVIDER_CHAIN в .env.",
+                "Нет активных AI-провайдеров: проверьте ключи провайдеров "
+                "и AI_PROVIDER_CHAIN в .env.",
                 file=sys.stderr,
             )
             return 1
-        print(f"Модель Gemini: {settings.gemini_model}")
+        models = ", ".join(
+            f"{provider.name}={getattr(provider, 'model', '?')}"
+            for provider in chain.providers
+        )
+        print(f"Модели: {models}")
 
         hints = [
             CatalogHint(product_id="beef", sku="samosa_beef", name="Beef samosa", pack_size=4),

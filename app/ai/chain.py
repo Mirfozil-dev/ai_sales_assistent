@@ -222,7 +222,10 @@ class AIChain:
                 latency_ms = int((loop.time() - started) * 1000)
                 logger.warning(
                     "ai_provider_timeout",
-                    extra={"fields": [operation, provider.name]},
+                    extra={
+                        "fields": [operation, provider.name],
+                        "error_code": "timeout",
+                    },
                 )
                 await self._guard_after(
                     provider,
@@ -237,11 +240,15 @@ class AIChain:
                 latency_ms = int((loop.time() - started) * 1000)
                 raw_code = getattr(exc, "code", None)
                 code = raw_code if isinstance(raw_code, str) and raw_code else "exception"
+                raw_status = getattr(exc, "status_code", None)
+                status_code = raw_status if isinstance(raw_status, int) else None
                 logger.warning(
                     "ai_provider_failed",
                     extra={
                         "fields": [operation, provider.name],
                         "error_type": type(exc).__name__,
+                        "error_code": code[:64],
+                        "status_code": status_code,
                     },
                 )
                 await self._guard_after(

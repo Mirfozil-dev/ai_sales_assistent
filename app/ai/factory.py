@@ -1,8 +1,8 @@
 """Сборка AI-цепочки из настроек приложения.
 
 Провайдеры подключаются только если включён ``AI_ENABLED``, имя есть в
-``AI_PROVIDER_CHAIN`` и задан его ключ (не заглушка). Неизвестные/нереализованные
-провайдеры просто пропускаются; при пустом списке работает ``DisabledProvider``.
+``AI_PROVIDER_CHAIN`` и заданы его ключи (не заглушки). Порядок цепочки
+сохраняется; при пустом списке работает ``DisabledProvider``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING
 import httpx
 
 from app.ai.chain import AIChain
+from app.ai.cloudflare import CloudflareProvider
 from app.ai.gemini import GeminiProvider
+from app.ai.groq import GroqProvider
 from app.config import Settings, is_placeholder
 
 if TYPE_CHECKING:
@@ -36,8 +38,28 @@ def build_ai_chain(
                         http_client=http_client,
                     )
                 )
-            # Cloudflare Workers AI и Groq подключаются на следующих этапах;
-            # пока они пропускаются, и цепочка уходит в DisabledProvider.
+            elif (
+                provider_name == "cloudflare"
+                and not is_placeholder(settings.cloudflare_account_id)
+                and not is_placeholder(settings.cloudflare_api_token)
+                and not is_placeholder(settings.cloudflare_model)
+            ):
+                providers.append(
+                    CloudflareProvider(
+                        account_id=settings.cloudflare_account_id,
+                        api_token=settings.cloudflare_api_token,
+                        model=settings.cloudflare_model,
+                        http_client=http_client,
+                    )
+                )
+            elif provider_name == "groq" and not is_placeholder(settings.groq_api_key):
+                providers.append(
+                    GroqProvider(
+                        api_key=settings.groq_api_key,
+                        model=settings.groq_model,
+                        http_client=http_client,
+                    )
+                )
     return AIChain(
         providers,
         total_timeout_ms=settings.ai_total_timeout_ms,

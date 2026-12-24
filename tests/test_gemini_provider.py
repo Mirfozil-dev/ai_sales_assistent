@@ -58,9 +58,9 @@ def _gemini_response(
     return httpx.Response(status_code, json=body)
 
 
-def _provider(handler: Any) -> GeminiProvider:
+def _provider(handler: Any, **kwargs: Any) -> GeminiProvider:
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return GeminiProvider(TOKEN, MODEL, http_client=http)
+    return GeminiProvider(TOKEN, MODEL, http_client=http, retry_delay=0.0, **kwargs)
 
 
 async def test_provider_extract_sends_key_header_and_validates_result() -> None:
@@ -215,6 +215,58 @@ async def test_provider_raises_typed_error_without_secret(
     assert TOKEN not in str(exc_info.value)
 
 
+async def test_provider_retries_once_on_transient_5xx_only() -> None:
+    statuses: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        statuses.append(503 if len(statuses) == 0 else 200)
+        if len(statuses) == 1:
+            return httpx.Response(503, json={"error": {"code": 503, "message": "busy"}})
+        return _gemini_response(json.dumps(EXTRACTION_JSON))
+
+    provider = _provider(handler)
+    try:
+        result = await provider.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    assert result is not None
+    assert result.quantity == 2
+    assert statuses == [503, 200]
+
+    # 429 (квота) не ретраится — сразу следующий провайдер цепочки.
+    rate_calls: list[int] = []
+
+    def rate_handler(request: httpx.Request) -> httpx.Response:
+        rate_calls.append(1)
+        return httpx.Response(429, json={"error": {"code": 429, "message": "quota"}})
+
+    provider = _provider(rate_handler)
+    try:
+        with pytest.raises(GeminiProviderError) as exc_info:
+            await provider.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    assert exc_info.value.code == "rate_limited"
+    assert len(rate_calls) == 1
+
+    # Повторная попытка только одна: при двух 5xx подряд — ошибка unavailable.
+    persistent_calls: list[int] = []
+
+    def persistent_handler(request: httpx.Request) -> httpx.Response:
+        persistent_calls.append(1)
+        return httpx.Response(500, json={"error": {"code": 500, "message": "boom"}})
+
+    provider = _provider(persistent_handler)
+    try:
+        with pytest.raises(GeminiProviderError) as exc_info:
+            await provider.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    assert exc_info.value.code == "unavailable"
+    assert exc_info.value.status_code == 500
+    assert len(persistent_calls) == 2
+
+
 async def test_provider_timeout_and_transport_errors_are_typed() -> None:
     def timeout_handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timeout", request=request)
@@ -306,7 +358,8 @@ async def test_factory_chain_returns_none_when_provider_fails() -> None:
         await http.aclose()
     assert result is None
     assert faq is None
-    assert len(calls) == 2
+    # Каждая операция: первая попытка + одна повторная при 5xx.
+    assert len(calls) == 4
     assert chain.active_provider_names == ("gemini",)
 
 

@@ -375,7 +375,7 @@ cmd_test() {
 
 cmd_ai_check() {
   require_venv
-  info "Проверяю AI (Gemini) тестовым запросом (ключ не печатается)..."
+  info "Проверяю AI-провайдеров тестовым запросом (ключи не печатаются)..."
   "$VENV_PY" scripts/check_ai.py
 }
 

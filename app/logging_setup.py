@@ -12,7 +12,9 @@ from app.config import Settings
 
 # Поля, которые пишем в JSON. Всё остальное (включая произвольные сообщения
 # исключений) не попадает в лог, чтобы не утекали тексты и персональные данные.
-_ALLOWED_EXTRA = frozenset({"event", "error_type", "method", "status_code", "fields"})
+_ALLOWED_EXTRA = frozenset(
+    {"event", "error_type", "error_code", "method", "status_code", "fields", "reasons"}
+)
 
 
 class JsonFormatter(logging.Formatter):
