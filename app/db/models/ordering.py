@@ -106,8 +106,9 @@ class Order(Base):
         CheckConstraint(
             "fulfillment_type IS DISTINCT FROM 'delivery' OR ("
             "delivery_zone_id IS NOT NULL AND delivery_zone_name IS NOT NULL "
-            "AND delivery_lat IS NOT NULL AND delivery_lng IS NOT NULL "
-            "AND delivery_pricing_status IS NOT NULL)",
+            "AND delivery_pricing_status IS NOT NULL "
+            "AND (status IN ('draft','expired') "
+            "OR (delivery_lat IS NOT NULL AND delivery_lng IS NOT NULL)))",
             name="delivery_fields_required",
         ),
         CheckConstraint(

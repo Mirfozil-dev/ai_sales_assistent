@@ -39,6 +39,8 @@
 | `common.confirm` | Tasdiqlash | Подтвердить | Confirm | تأكيد |
 | `common.yes` | Ha | Да | Yes | نعم |
 | `common.no` | Yo‘q | Нет | No | لا |
+| `common.done` | Tayyor | Готово | Done | تم |
+| `menu.title` | Asosiy menyu | Главное меню | Main menu | القائمة الرئيسية |
 
 ## 3. Каталог и корзина
 
@@ -76,6 +78,7 @@
 | `cart.empty` | Savat bo‘sh. | Корзина пуста. | Your cart is empty. | سلتك فارغة. |
 | `cart.total` | Jami | Итого | Total | المجموع |
 | `cart.checkout` | Sanani tanlash | Выбрать дату | Choose a date | اختر التاريخ |
+| `cart.item` | {name}: {qty} × {unit} — {total} | {name}: {qty} × {unit} — {total} | {name}: {qty} × {unit} — {total} | {name}: {qty} × {unit} — {total} |
 
 ## 4. Дата и доступность сока
 
@@ -101,11 +104,14 @@
 | `fulfillment.outside_nasr_city` | Yetkazib berish — Nasr City tashqarisida (narx kelishiladi) | Доставка — за пределами Nasr City (цена договорная) | Delivery — outside Nasr City (price to be agreed) | توصيل — خارج مدينة نصر (السعر بالاتفاق) |
 | `fulfillment.pickup` | Olib ketish | Самовывоз | Pickup | الاستلام من الفرع |
 | `fulfillment.pickup_hint` | Olib ketish bepul. Tafsilotlarni administrator tasdiqlaydi. | Самовывоз бесплатный. Детали подтвердит администратор. | Pickup is free. The administrator will confirm the details. | الاستلام من الفرع مجاني. سيؤكد المسؤول التفاصيل. |
+| `fulfillment.pickup_address` | Olib ketish manzili: {address} | Адрес самовывоза: {address} | Pickup address: {address} | عنوان الاستلام: {address} |
+| `fulfillment.pickup_hours` | Olib ketish vaqti: {hours} | Часы самовывоза: {hours} | Pickup hours: {hours} | ساعات الاستلام: {hours} |
 | `location.ask` | «Lokatsiya yuborish» tugmasini bosing yoki joylashuvni skrepka orqali biriktiring. | Нажмите «Отправить локацию» или прикрепите геолокацию через скрепку. | Tap “Send location” or attach your location using the paperclip. | اضغط «إرسال الموقع» أو أرفق موقعك عبر مشبك الورق. |
 | `location.button` | Lokatsiya yuborish | Отправить локацию | Send location | إرسال الموقع |
 | `location.received` | Lokatsiya qabul qilindi: {lat}, {lng}. Nuqta to‘g‘ri ekanligini tekshiring. | Локация получена: {lat}, {lng}. Проверьте, что точка указана верно. | Location received: {lat}, {lng}. Please check that the pin is correct. | تم استلام الموقع: {lat}, {lng}. يرجى التحقق من صحة الدبوس. |
 | `location.invalid` | Bu qadamda geolokatsiya kerak. «Lokatsiya yuborish» tugmasini bosing yoki uni skrepka orqali biriktiring. | На этом шаге нужна геолокация. Нажмите «Отправить локацию» или прикрепите её через скрепку. | This step requires a location. Tap “Send location” or attach it using the paperclip. | تتطلب هذه الخطوة الموقع الجغرافي. اضغط «إرسال الموقع» أو أرفقه عبر مشبك الورق. |
 | `location.change` | Lokatsiyani o‘zgartirish | Изменить локацию | Change location | تغيير الموقع |
+| `location.actions_hint` | Davom etish uchun lokatsiyani yuboring. Quyidagi tugmalar — orqaga qaytish yoki bekor qilish uchun. | Отправьте геолокацию, чтобы продолжить. Кнопки ниже — вернуться назад или отменить. | Send your location to continue. Use the buttons below to go back or cancel. | أرسل موقعك للمتابعة. استخدم الأزرار أدناه للرجوع أو الإلغاء. |
 
 ## 6. Резюме, отправка и подтверждение
 
@@ -123,8 +129,11 @@
 | `review.total_pending` | Jami summa administrator tomonidan tasdiqlanadi | Итог будет подтверждён администратором | Total will be confirmed by the administrator | سيتم تأكيد المجموع من قبل المسؤول |
 | `review.pay_on_receipt` | Naqd pul bilan qabul qilganda to‘lash | Оплата наличными при получении | Cash payment on receipt | الدفع نقدًا عند الاستلام |
 | `review.pending_note` | Buyurtma hali tasdiqlanmagan: uni administrator tekshiradi. | Заказ предварительный и ждёт подтверждения администратора. | This order is preliminary and awaits administrator approval. | الطلب مبدئي وبانتظار موافقة المسؤول. |
+| `review.today_stock_tag` | bugungi sharbat | сок на сегодня | juice today | عصير اليوم |
+| `review.location_line` | Lokatsiya: {lat}, {lng} | Геолокация: {lat}, {lng} | Location: {lat}, {lng} | الموقع: {lat}, {lng} |
 | `review.submit` | Tekshiruvga yuborish | Отправить на проверку | Send for review | إرسال للمراجعة |
 | `review.edit` | Savatni o‘zgartirish | Изменить корзину | Edit cart | تعديل السلة |
+| `flow.cancelled` | Buyurtma bekor qilindi. Savat tozalandi. | Заказ отменён. Корзина очищена. | Order cancelled. Your cart has been cleared. | تم إلغاء الطلب. تم تفريغ سلتك. |
 | `review.sent` | Buyurtma administratorga yuborildi. Javobni kutib turing. | Заказ отправлен администратору. Ожидайте ответа. | Your order has been sent to the administrator. Please wait. | تم إرسال طلبك إلى المسؤول. يرجى الانتظار. |
 | `final.title` | Yakuniy shartlar | Окончательные условия | Final terms | الشروط النهائية |
 | `final.accept` | Qabul qilish | Принять | Accept | قبول |
@@ -165,6 +174,10 @@
 | `error.unknown_command` | Noma’lum buyruq. Menyuni ochish uchun /menu yuboring. | Неизвестная команда. Отправьте /menu, чтобы открыть меню. | Unknown command. Send /menu to open the menu. | أمر غير معروف. أرسل /menu لفتح القائمة. |
 | `error.open_menu` | Menyudan kerakli bo‘limni tanlang yoki /menu yuboring. | Выберите нужный раздел в меню или отправьте /menu. | Choose a section in the menu or send /menu. | اختر القسم المطلوب من القائمة أو أرسل /menu. |
 | `error.section_unavailable` | Bu bo‘lim tez orada ishga tushadi. | Этот раздел скоро заработает. | This section is coming soon. | هذا القسم سيتوفر قريبًا. |
+| `error.product_unavailable` | Mahsulot hozir mavjud emas. | Товар сейчас недоступен. | This product is currently unavailable. | هذا المنتج غير متاح حاليًا. |
+| `error.invalid_quantity` | Miqdor noto‘g‘ri. | Некорректное количество. | Invalid quantity. | كمية غير صالحة. |
+| `error.location_required` | Avval lokatsiyani yuboring. | Сначала отправьте геолокацию. | Please send your location first. | يرجى إرسال موقعك أولًا. |
+| `error.orders_paused` | Buyurtmalarni qabul qilish vaqtincha to‘xtatilgan. | Приём заказов временно приостановлен. | Ordering is temporarily paused. | استقبال الطلبات متوقف مؤقتًا. |
 | `help.text` | Buyurtma berish uchun «Buyurtma berish» tugmasini bosing yoki /menu buyrug‘ini yuboring. Tilni /language buyrug‘i orqali o‘zgartirishingiz mumkin. Operator bilan bog‘lanish uchun «Yordam» tugmasini bosing. | Чтобы оформить заказ, нажмите «Заказать» или отправьте /menu. Язык можно сменить командой /language. Для связи с оператором нажмите «Помощь». | To place an order, tap “Order” or send /menu. You can change the language with /language. To contact an operator, tap “Help”. | لطلب الشراء اضغط «اطلب الآن» أو أرسل /menu. يمكنك تغيير اللغة عبر /language. للتواصل مع موظف اضغط «المساعدة». |
 | `ai.consent.title` | AI yordamidan foydalanish | Использование AI | Using AI | استخدام الذكاء الاصطناعي |
 | `ai.consent.text` | Erkin matningizni tushunish uchun u AI xizmatlariga yuborilishi mumkin: {active_providers}. Chatga manzil, geolokatsiya, telefon, ism va boshqa shaxsiy ma’lumotlarni yubormang. Narxlar, mavjudlik, sanalar, buyurtmalar va to‘lovni har doim bot belgilaydi, AI emas. Umumiy savollarga javoblar tekshirilgan bazadan tanlanadi. AI bilan davom etamizmi? | Чтобы быстрее понимать ваши вопросы, свободный текст может обрабатываться сервисами AI: {active_providers}. Не отправляйте в чат адреса, геолокацию, телефоны, имена и другие личные данные. Цены, наличие, даты, заказы и оплату всегда определяет наш бот, а не AI. Ответы на общие вопросы подбираются из проверенной базы. Продолжить с AI? | To better understand your questions, free text may be processed by AI services: {active_providers}. Please do not send addresses, location data, phone numbers, names, or other personal data in the chat. Prices, availability, dates, orders, and payment are always determined by our bot, not by AI. Answers to general questions are selected from a verified knowledge base. Continue with AI? | لفهم أسئلتك بشكل أفضل، قد تتم معالجة النص الحر بواسطة خدمات الذكاء الاصطناعي: {active_providers}. يرجى عدم إرسال العناوين أو بيانات الموقع أو أرقام الهواتف أو الأسماء أو غيرها من البيانات الشخصية في المحادثة. الأسعار والتوفر والتواريخ والطلبات والدفع يحددها دائمًا البوت وليس الذكاء الاصطناعي. يتم اختيار إجابات الأسئلة العامة من قاعدة معرفة موثقة. هل تريد المتابعة مع الذكاء الاصطناعي؟ |

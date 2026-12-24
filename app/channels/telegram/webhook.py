@@ -182,6 +182,7 @@ class WebhookProcessor:
                 flow_state=conversation.flow_state,
                 handling_mode=conversation.handling_mode,
                 language_code=language_code,
+                context=dict(conversation.context or {}),
             )
             outcome = await self._handler.handle(session, event, contact)
             if event.event_type is not EventType.CALLBACK:

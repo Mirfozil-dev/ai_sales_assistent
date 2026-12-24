@@ -137,6 +137,27 @@ class ConversationRepository:
             )
         )
 
+    async def save_flow(
+        self,
+        conversation_id: uuid.UUID,
+        *,
+        flow_state: FlowState,
+        context: dict[str, object],
+        now: datetime | None = None,
+    ) -> None:
+        """Атомарно сохранить состояние шага и JSON-контекст (корзина/черновик)."""
+        moment = now or utc_now()
+        await self.session.execute(
+            update(Conversation)
+            .where(Conversation.id == conversation_id)
+            .values(
+                flow_state=flow_state,
+                context=context,
+                version=Conversation.version + 1,
+                updated_at=moment,
+            )
+        )
+
 
 class ConversationMessageRepository:
     def __init__(self, session: AsyncSession) -> None:

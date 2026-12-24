@@ -84,3 +84,128 @@ def test_main_menu_keyboard_callbacks_and_labels() -> None:
         assert buttons[5]["text"] == t.t(locale, "menu.about")
         for button in buttons:
             assert len(button["callback_data"].encode("utf-8")) <= 64
+
+
+def _calendar_states() -> dict:
+    from datetime import date
+
+    from app.domain.calendar.availability import DateState
+
+    return {
+        date(2026, 12, 24): DateState.AVAILABLE,
+        date(2026, 12, 25): DateState.FULL,
+        date(2026, 12, 26): DateState.UNAVAILABLE,
+    }
+
+
+def _row_callbacks(keyboard: dict) -> list[list[str]]:
+    return [
+        [button["callback_data"] for button in row]
+        for row in keyboard["inline_keyboard"]
+    ]
+
+
+def test_calendar_keyboard_states_navigation_and_quick_buttons() -> None:
+    from datetime import date
+
+    from app.channels.telegram.keyboards import calendar_inline_keyboard
+    from app.domain.calendar.availability import DateState
+
+    t = get_translator()
+    today = date(2026, 12, 24)
+    states = _calendar_states()
+    keyboard = calendar_inline_keyboard(
+        t,
+        "en",
+        year=2026,
+        month=12,
+        states=states,
+        today=today,
+        horizon_days=60,
+    )
+    callbacks = _row_callbacks(keyboard)
+    # Заголовок недели, затем 5 недель декабря, навигация, «Сегодня», «Закрыть».
+    assert len(callbacks[0]) == 7
+    assert set(callbacks[0]) == {"cal:noop"}
+    day_buttons = {
+        button["callback_data"]: button["text"]
+        for row in keyboard["inline_keyboard"][1:6]
+        for button in row
+        if button["callback_data"] != "cal:noop"
+    }
+    assert day_buttons["cal:pick:2026-12-24"] == "24"
+    assert day_buttons["cal:full:2026-12-25"] == "25•"
+    assert day_buttons["cal:unavail:2026-12-26"] == "26×"
+    # Соседние месяцы пустые (календарные ячейки с cal:noop).
+    assert any(
+        button["callback_data"] == "cal:noop" and button["text"] == "—"
+        for row in keyboard["inline_keyboard"][1:6]
+        for button in row
+    )
+    # Навигация: декабрь 2026 — первый месяц горизонта, вперёд есть.
+    nav_row = callbacks[-3]
+    assert nav_row[0] == "cal:noop"
+    assert nav_row[2] == "cal:nav:2027-01"
+    # Завтра занято → кнопка «Завтра» не показывается, «Сегодня» есть.
+    quick_row = callbacks[-2]
+    assert quick_row == ["cal:pick:2026-12-24"]
+    assert callbacks[-1] == ["cal:close"]
+    assert t.t("en", "calendar.today") in keyboard["inline_keyboard"][-2][0]["text"]
+
+    # Если доступны и сегодня, и завтра — обе кнопки.
+    both = dict(states)
+    both[date(2026, 12, 25)] = DateState.AVAILABLE
+    keyboard_both = calendar_inline_keyboard(
+        t, "en", year=2026, month=12, states=both, today=today, horizon_days=60
+    )
+    assert _row_callbacks(keyboard_both)[-2] == [
+        "cal:pick:2026-12-24",
+        "cal:pick:2026-12-25",
+    ]
+
+    # Последний месяц горизонта — «вперёд» недоступно.
+    feb = calendar_inline_keyboard(
+        t,
+        "en",
+        year=2027,
+        month=2,
+        states={},
+        today=today,
+        horizon_days=60,
+    )
+    feb_nav = next(
+        row
+        for row in feb["inline_keyboard"]
+        if any(button["callback_data"].startswith("cal:nav:") for button in row)
+    )
+    assert [button["callback_data"] for button in feb_nav] == [
+        "cal:nav:2027-01",
+        "cal:noop",
+        "cal:noop",
+    ]
+
+
+def test_calendar_keyboard_ar_mirrors_columns_and_navigation() -> None:
+    from datetime import date
+
+    from app.channels.telegram.keyboards import calendar_inline_keyboard
+
+    t = get_translator()
+    today = date(2026, 12, 24)
+    states = _calendar_states()
+    en = calendar_inline_keyboard(
+        t, "en", year=2026, month=12, states=states, today=today, horizon_days=60
+    )
+    ar = calendar_inline_keyboard(
+        t, "ar", year=2026, month=12, states=states, today=today, horizon_days=60
+    )
+    en_rows = _row_callbacks(en)
+    ar_rows = _row_callbacks(ar)
+    assert ar_rows[0] == list(reversed(en_rows[0]))
+    # 5 недель декабря зеркалируются по колонкам.
+    for index in range(1, 6):
+        assert ar_rows[index] == list(reversed(en_rows[index]))
+    # Навигация и быстрые кнопки развёрнуты.
+    assert ar_rows[-3] == list(reversed(en_rows[-3]))
+    assert ar_rows[-2] == list(reversed(en_rows[-2]))
+    assert ar_rows[-3][0] == "cal:nav:2027-01"

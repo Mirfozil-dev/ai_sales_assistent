@@ -8,8 +8,17 @@ language|support|about}``. Reply-клавиатура геолокации ис�
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any
 
+from app.domain.calendar.availability import DateState
+from app.domain.calendar.month import (
+    mirror_weeks,
+    month_calendar,
+    month_title,
+    shift_month,
+    weekday_headers,
+)
 from app.i18n.translator import Translator
 
 LANGUAGE_BUTTON_ORDER: tuple[str, ...] = ("uz", "ru", "en", "ar")
@@ -85,3 +94,313 @@ def location_request_keyboard(button_text: str) -> dict[str, Any]:
 def remove_keyboard() -> dict[str, Any]:
     """Убрать reply-клавиатуру у клиента."""
     return {"remove_keyboard": True}
+
+
+# ---------- Каталог, корзина и оформление заказа ----------
+
+CATALOG_NOOP = "cat:noop"
+CALENDAR_NOOP = "cal:noop"
+
+
+def catalog_inline_keyboard(
+    translator: Translator,
+    locale: str,
+    products: list[tuple[str, str]],
+) -> dict[str, Any]:
+    """Список товаров: ``(sku, подпись)`` → карточка товара, корзина и меню."""
+    rows: list[list[dict[str, str]]] = []
+    for sku, label in products:
+        rows.append([{"text": label, "callback_data": f"cat:open:{sku}"}])
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "cart.title"),
+                "callback_data": "cart:view",
+            }
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "menu.title"),
+                "callback_data": "nav:menu",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def product_inline_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    sku: str,
+    units: int,
+) -> dict[str, Any]:
+    """Карточка товара: ``− qty +``, «Добавить в корзину», назад/корзина."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "−", "callback_data": f"cat:dec:{sku}"},
+                {"text": str(units), "callback_data": CATALOG_NOOP},
+                {"text": "+", "callback_data": f"cat:inc:{sku}"},
+            ],
+            [
+                {
+                    "text": translator.t(locale, "catalog.add_to_cart"),
+                    "callback_data": f"cat:add:{sku}",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "common.back"),
+                    "callback_data": "catalog:open",
+                },
+                {
+                    "text": translator.t(locale, "cart.title"),
+                    "callback_data": "cart:view",
+                },
+            ],
+        ]
+    }
+
+
+def cart_inline_keyboard(
+    translator: Translator,
+    locale: str,
+    items: list[tuple[str, str, int]],
+) -> dict[str, Any]:
+    """Корзина: изменение количества по позициям, выбор даты, каталог и меню."""
+    rows: list[list[dict[str, str]]] = []
+    if items:
+        rows.append(
+            [
+                {
+                    "text": translator.t(locale, "cart.checkout"),
+                    "callback_data": "cart:checkout",
+                }
+            ]
+        )
+        for sku, name, _units in items:
+            rows.append(
+                [
+                    {
+                        "text": f"− {name}",
+                        "callback_data": f"cart:dec:{sku}",
+                    },
+                    {
+                        "text": f"+ {name}",
+                        "callback_data": f"cart:inc:{sku}",
+                    },
+                ]
+            )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "catalog.title"),
+                "callback_data": "catalog:open",
+            },
+            {
+                "text": translator.t(locale, "menu.title"),
+                "callback_data": "nav:menu",
+            },
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def fulfillment_inline_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    nasr_fee: str,
+) -> dict[str, Any]:
+    """Три варианта получения, назад к календарю и отмена."""
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": translator.t(locale, "fulfillment.nasr_city", fee=nasr_fee),
+                    "callback_data": "ff:nasr",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "fulfillment.outside_nasr_city"),
+                    "callback_data": "ff:outside",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "fulfillment.pickup"),
+                    "callback_data": "ff:pickup",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "common.back"),
+                    "callback_data": "ff:back",
+                },
+                {
+                    "text": translator.t(locale, "common.cancel"),
+                    "callback_data": "flow:cancel",
+                },
+            ],
+        ]
+    }
+
+
+def location_actions_inline_keyboard(
+    translator: Translator, locale: str
+) -> dict[str, Any]:
+    """Inline-кнопки в отдельном сообщении на шаге геолокации (reply-клавиатура отдельно)."""
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": translator.t(locale, "common.back"),
+                    "callback_data": "ff:back",
+                },
+                {
+                    "text": translator.t(locale, "common.cancel"),
+                    "callback_data": "flow:cancel",
+                },
+            ]
+        ]
+    }
+
+
+def review_inline_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    is_delivery: bool,
+) -> dict[str, Any]:
+    """Резюме: отправить на проверку, изменить корзину/локацию, отмена."""
+    rows: list[list[dict[str, str]]] = [
+        [
+            {
+                "text": translator.t(locale, "review.submit"),
+                "callback_data": "review:submit",
+            }
+        ]
+    ]
+    edit_row = [
+        {
+            "text": translator.t(locale, "review.edit"),
+            "callback_data": "review:edit",
+        }
+    ]
+    if is_delivery:
+        edit_row.append(
+            {
+                "text": translator.t(locale, "location.change"),
+                "callback_data": "review:location",
+            }
+        )
+    rows.append(edit_row)
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.cancel"),
+                "callback_data": "flow:cancel",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def calendar_inline_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    year: int,
+    month: int,
+    states: dict[date, DateState],
+    today: date,
+    horizon_days: int,
+) -> dict[str, Any]:
+    """Inline-календарь на месяц.
+
+    Доступные дни: ``cal:pick:{date}``; занятые: ``cal:full:{date}`` (символ •);
+    недоступные: ``cal:unavail:{date}`` (символ ×). Для ``ar`` колонки дней
+    недели и сетка зеркалируются, ряд навигации разворачивается.
+    """
+    rtl = locale == "ar"
+    weeks = month_calendar(year, month)
+    if rtl:
+        weeks = mirror_weeks(weeks)
+    headers = weekday_headers(locale, mirror=rtl)
+    rows: list[list[dict[str, Any]]] = [
+        [{"text": label, "callback_data": CALENDAR_NOOP} for label in headers]
+    ]
+    for week in weeks:
+        row: list[dict[str, Any]] = []
+        for day in week:
+            if day is None:
+                row.append({"text": "—", "callback_data": CALENDAR_NOOP})
+                continue
+            state = states.get(day, DateState.UNAVAILABLE)
+            iso = day.isoformat()
+            number = str(day.day)
+            if state is DateState.AVAILABLE:
+                row.append({"text": number, "callback_data": f"cal:pick:{iso}"})
+            elif state is DateState.FULL:
+                row.append({"text": f"{number}•", "callback_data": f"cal:full:{iso}"})
+            else:
+                row.append({"text": f"{number}×", "callback_data": f"cal:unavail:{iso}"})
+        rows.append(row)
+
+    first_of_month = date(year, month, 1)
+    min_month = date(today.year, today.month, 1)
+    max_day = today + timedelta(days=horizon_days)
+    max_month = date(max_day.year, max_day.month, 1)
+    prev_callback = CALENDAR_NOOP
+    next_callback = CALENDAR_NOOP
+    if first_of_month > min_month:
+        prev_year, prev_month = shift_month(year, month, -1)
+        prev_callback = f"cal:nav:{prev_year:04d}-{prev_month:02d}"
+    if first_of_month < max_month:
+        next_year, next_month = shift_month(year, month, 1)
+        next_callback = f"cal:nav:{next_year:04d}-{next_month:02d}"
+    nav_row = [
+        {"text": "‹", "callback_data": prev_callback},
+        {
+            "text": month_title(year, month, locale),
+            "callback_data": CALENDAR_NOOP,
+        },
+        {"text": "›", "callback_data": next_callback},
+    ]
+    if rtl:
+        nav_row.reverse()
+    rows.append(nav_row)
+
+    quick_row: list[dict[str, Any]] = []
+    tomorrow = today + timedelta(days=1)
+    if states.get(today) is DateState.AVAILABLE:
+        quick_row.append(
+            {
+                "text": translator.t(locale, "calendar.today"),
+                "callback_data": f"cal:pick:{today.isoformat()}",
+            }
+        )
+    if states.get(tomorrow) is DateState.AVAILABLE:
+        quick_row.append(
+            {
+                "text": translator.t(locale, "calendar.tomorrow"),
+                "callback_data": f"cal:pick:{tomorrow.isoformat()}",
+            }
+        )
+    if quick_row:
+        if rtl:
+            quick_row.reverse()
+        rows.append(quick_row)
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.close"),
+                "callback_data": "cal:close",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}

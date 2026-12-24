@@ -671,7 +671,7 @@ async def test_language_command_change_callback_and_unknown_callbacks(
     # Раздел, который ещё не реализован → локализованный alert.
     await send(
         processor,
-        callback_update(4007, callback_id="cb-4007", data="menu:catalog", chat_id=chat_id),
+        callback_update(4007, callback_id="cb-4007", data="menu:orders", chat_id=chat_id),
     )
     # menu:language → экран выбора языка + пустой ответ на callback.
     await send(

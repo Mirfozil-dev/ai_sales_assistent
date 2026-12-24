@@ -1,37 +1,108 @@
-"""Обработчики базовых клиентских команд и inline-кнопок Telegram-бота.
+"""Обработчики клиентских команд, inline-кнопок и геолокации Telegram-бота.
 
-Сценарий этого шага: первый контакт → выбор языка → главное меню;
-команды ``/start``, ``/menu``, ``/language``, ``/help``; callback
-``lang:{uz|ru|en|ar}`` и ``menu:*``. Все ответы — ключи i18n,
-язык берётся из сохранённого предпочтения клиента, а не из Telegram.
+Сценарии: язык → главное меню → каталог/корзина → inline-календарь →
+безопасное бронирование даты → способ получения → геолокация (доставка) →
+резюме → отправка на проверку. Все бизнес-проверки — в ``BookingService``
+внутри транзакции webhook; обработчик только читает/пишет контекст диалога
+и формирует локализованные ответы. Внешних вызовов внутри транзакции нет.
 """
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.base import EventType, InboundEvent
 from app.channels.telegram.keyboards import (
+    calendar_inline_keyboard,
+    cart_inline_keyboard,
+    catalog_inline_keyboard,
+    fulfillment_inline_keyboard,
     language_inline_keyboard,
+    location_actions_inline_keyboard,
+    location_request_keyboard,
     main_menu_keyboard,
+    product_inline_keyboard,
+    remove_keyboard,
+    review_inline_keyboard,
 )
 from app.db.models.customers import LanguageSource
+from app.db.repositories.catalog import ProductRepository
 from app.db.repositories.conversations import (
     ConversationMessageRepository,
     ConversationRepository,
 )
 from app.db.repositories.customers import CustomerRepository
+from app.db.repositories.delivery import DeliveryRepository
+from app.db.repositories.orders import OrderRepository
+from app.db.repositories.settings import BusinessSettingsRepository
+from app.domain.calendar.availability import DateState
+from app.domain.calendar.month import month_calendar
+from app.domain.common.money import ZERO, quantize_money
+from app.domain.common.timeutils import business_date, utc_now
 from app.domain.conversations.states import FlowState, HandlingMode
+from app.domain.delivery.rules import DEFAULT_NASR_CITY_ESTIMATE, PricingMode
+from app.domain.ordering.errors import (
+    CART_EMPTY,
+    DATE_FULL,
+    DATE_UNAVAILABLE,
+    FULFILLMENT_REQUIRED,
+    INVALID_QUANTITY,
+    JUICE_UNAVAILABLE_TODAY,
+    LOCATION_INVALID,
+    LOCATION_REQUIRED,
+    MULTIPLE_OF_4,
+    ORDER_EXPIRED,
+    ORDERS_PAUSED,
+    PRODUCT_UNAVAILABLE,
+    STALE,
+    OrderFlowError,
+)
+from app.domain.ordering.settings import FlowSettings
+from app.domain.ordering.statuses import FulfillmentMode, FulfillmentType, OrderStatus
+from app.i18n.formatters import format_date, format_money
 from app.i18n.translator import FALLBACK_LOCALE, SUPPORTED_LOCALES, Translator
+from app.services.booking import BookingService
 
-KNOWN_CLIENT_COMMANDS = frozenset({"start", "menu", "language", "help"})
+KNOWN_CLIENT_COMMANDS = frozenset(
+    {"start", "menu", "order", "language", "help", "cancel"}
+)
 MENU_SECTION_CALLBACKS = frozenset(
     {"menu:order", "menu:catalog", "menu:orders", "menu:support", "menu:about"}
 )
+CATALOG_ALLOWED_STATES = frozenset({FlowState.IDLE, FlowState.BROWSING, FlowState.CART})
+
+CART_KEY = "cart_items"
+DRAFT_KEY = "draft_order_id"
+DATE_KEY = "selected_date"
+FULFILLMENT_KEY = "fulfillment_type"
+ZONE_KEY = "delivery_zone_id"
+
+ERROR_TRANSLATION_KEYS: dict[str, str] = {
+    CART_EMPTY: "cart.empty",
+    DATE_UNAVAILABLE: "calendar.unavailable",
+    DATE_FULL: "calendar.full",
+    JUICE_UNAVAILABLE_TODAY: "juice.today_unavailable",
+    INVALID_QUANTITY: "error.invalid_quantity",
+    MULTIPLE_OF_4: "error.multiple_of_4",
+    PRODUCT_UNAVAILABLE: "error.product_unavailable",
+    ORDERS_PAUSED: "error.orders_paused",
+    ORDER_EXPIRED: "final.expired",
+    STALE: "error.stale_button",
+    FULFILLMENT_REQUIRED: "error.stale_button",
+    LOCATION_REQUIRED: "error.location_required",
+    LOCATION_INVALID: "location.invalid",
+}
+
+DELIVERY_ZONE_CODES: dict[str, str] = {
+    "nasr": "nasr_city",
+    "outside": "outside_nasr_city",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +114,7 @@ class ContactContext:
     flow_state: FlowState
     handling_mode: HandlingMode
     language_code: str | None
+    context: dict[str, Any] = field(default_factory=dict)
 
     @property
     def locale(self) -> str:
@@ -51,7 +123,7 @@ class ContactContext:
 
 @dataclass(frozen=True, slots=True)
 class Reply:
-    """Готовый текст исходящего сообщения и его inline-клавиатура."""
+    """Готовый текст исходящего сообщения и его клавиатура."""
 
     text: str
     reply_markup: dict[str, Any] | None = None
@@ -83,8 +155,9 @@ def parse_command(text: str | None) -> str | None:
 
 
 class BotHandler:
-    def __init__(self, translator: Translator) -> None:
+    def __init__(self, translator: Translator, *, clock=utc_now) -> None:
         self._t = translator
+        self._clock = clock
 
     async def handle(
         self,
@@ -99,7 +172,86 @@ class BotHandler:
             return await self._handle_callback(session, event, contact)
         return await self._handle_message(session, event, contact)
 
-    # ---------- Сообщения и команды ----------
+    # ---------- Контекст диалога ----------
+
+    def _now(self) -> datetime:
+        return self._clock()
+
+    def _booking(self, session: AsyncSession) -> BookingService:
+        return BookingService(session, clock=self._clock)
+
+    @staticmethod
+    def _copy_context(contact: ContactContext) -> dict[str, Any]:
+        context = dict(contact.context or {})
+        raw_items = context.get(CART_KEY)
+        if isinstance(raw_items, list):
+            context[CART_KEY] = [
+                dict(item) for item in raw_items if isinstance(item, dict)
+            ]
+        else:
+            context.pop(CART_KEY, None)
+        return context
+
+    @staticmethod
+    def _clean_context(context: dict[str, Any]) -> dict[str, Any]:
+        cleaned: dict[str, Any] = {}
+        for key, value in context.items():
+            if value is None or value == "" or value == []:
+                continue
+            cleaned[key] = value
+        return cleaned
+
+    @staticmethod
+    def _raw_cart(context: dict[str, Any]) -> list[dict[str, Any]]:
+        raw = context.get(CART_KEY)
+        if not isinstance(raw, list):
+            return []
+        return [dict(item) for item in raw if isinstance(item, dict)]
+
+    @staticmethod
+    def _draft_id(context: dict[str, Any]) -> uuid.UUID | None:
+        raw = context.get(DRAFT_KEY)
+        if not raw:
+            return None
+        try:
+            return uuid.UUID(str(raw))
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _selected_date(context: dict[str, Any]) -> date | None:
+        raw = context.get(DATE_KEY)
+        if not raw:
+            return None
+        try:
+            return date.fromisoformat(str(raw))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _clear_draft_fields(context: dict[str, Any]) -> None:
+        context.pop(DRAFT_KEY, None)
+        context.pop(DATE_KEY, None)
+        context.pop(FULFILLMENT_KEY, None)
+        context.pop(ZONE_KEY, None)
+
+    async def _save(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        *,
+        state: FlowState,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        cleaned = self._clean_context(context)
+        if state is contact.flow_state and cleaned == (contact.context or {}):
+            return cleaned
+        await ConversationRepository(session).save_flow(
+            contact.conversation_id, flow_state=state, context=cleaned
+        )
+        return cleaned
+
+    # ---------- Сообщения, команды и геолокация ----------
 
     async def _handle_message(
         self,
@@ -118,8 +270,20 @@ class BotHandler:
         if contact.handling_mode is HandlingMode.HUMAN:
             return HandlerOutcome()
 
+        if event.location is not None:
+            if (
+                contact.flow_state is FlowState.ENTERING_LOCATION
+                and event.event_type is EventType.MESSAGE
+            ):
+                return await self._handle_location(session, event, contact, locale)
+            # Геолокация вне шага адреса не меняет заказ и не заменяет текст.
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
+            )
+
         if event.event_type is EventType.UNSUPPORTED or event.text is None:
-            # Медиа/стикеры/геолокация вне шага адреса не меняют заказ.
+            if contact.flow_state is FlowState.ENTERING_LOCATION:
+                return self._repeat_location(locale)
             return HandlerOutcome(
                 replies=[Reply(self._t.t(locale, "error.text_only"), self._menu(locale))]
             )
@@ -127,6 +291,10 @@ class BotHandler:
         command = parse_command(event.text)
         if command is not None:
             return await self._handle_command(session, command, contact, locale)
+
+        if contact.flow_state is FlowState.ENTERING_LOCATION:
+            # Текст на шаге геолокации не принимается — повторяем подсказку.
+            return self._repeat_location(locale)
 
         # Свободный текст вне сценария (AI подключается отдельным этапом).
         return HandlerOutcome(
@@ -140,11 +308,46 @@ class BotHandler:
         contact: ContactContext,
         locale: str,
     ) -> HandlerOutcome:
-        if command in {"start", "menu"}:
-            await self._go_idle(session, contact)
+        if command == "start":
+            await self._reset_flow(
+                session,
+                contact,
+                clear_cart=True,
+                state=FlowState.IDLE,
+                reason="start_command",
+            )
+            if contact.flow_state is FlowState.ENTERING_LOCATION:
+                return HandlerOutcome(
+                    replies=[
+                        Reply(self._t.t(locale, "welcome"), remove_keyboard()),
+                        Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+                    ]
+                )
             return HandlerOutcome(
                 replies=[Reply(self._t.t(locale, "welcome"), self._menu(locale))]
             )
+        if command == "menu":
+            await self._reset_flow(
+                session,
+                contact,
+                clear_cart=False,
+                state=FlowState.IDLE,
+                reason="menu_command",
+            )
+            if contact.flow_state is FlowState.ENTERING_LOCATION:
+                return HandlerOutcome(
+                    replies=[
+                        Reply(self._t.t(locale, "welcome"), remove_keyboard()),
+                        Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+                    ]
+                )
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "welcome"), self._menu(locale))]
+            )
+        if command == "order":
+            return await self._continue_order(session, contact, locale)
+        if command == "cancel":
+            return await self._cancel_command(session, contact, locale)
         if command == "language":
             return HandlerOutcome(
                 replies=[
@@ -163,6 +366,1360 @@ class BotHandler:
                 Reply(self._t.t(locale, "error.unknown_command"), self._menu(locale))
             ]
         )
+
+    async def _cancel_command(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        context = self._copy_context(contact)
+        had_work = bool(self._draft_id(context)) or bool(self._raw_cart(context)) or (
+            contact.flow_state
+            in {
+                FlowState.BROWSING,
+                FlowState.CART,
+                FlowState.CHOOSING_DATE,
+                FlowState.CHOOSING_FULFILLMENT,
+                FlowState.ENTERING_LOCATION,
+                FlowState.REVIEWING_DRAFT,
+            }
+        )
+        await self._reset_flow(
+            session,
+            contact,
+            clear_cart=True,
+            state=FlowState.IDLE,
+            reason="customer_cancel_command",
+        )
+        if contact.flow_state is FlowState.ENTERING_LOCATION:
+            return HandlerOutcome(
+                replies=[
+                    Reply(self._t.t(locale, "flow.cancelled"), remove_keyboard()),
+                    Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+                ]
+            )
+        if had_work:
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "flow.cancelled"), self._menu(locale))]
+            )
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
+        )
+
+    async def _continue_order(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        """``/order``: продолжить с текущего шага (или открыть каталог)."""
+        context = self._copy_context(contact)
+        booking = self._booking(session)
+        raw = self._raw_cart(context)
+        try:
+            draft = await booking.get_valid_draft(
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                draft_id=self._draft_id(context),
+            )
+            if draft is None and self._draft_id(context) is not None:
+                self._clear_draft_fields(context)
+
+            if draft is not None:
+                if (
+                    draft.fulfillment_type is FulfillmentType.DELIVERY
+                    and (draft.delivery_lat is None or draft.delivery_lng is None)
+                    and contact.flow_state
+                    in {FlowState.CHOOSING_FULFILLMENT, FlowState.ENTERING_LOCATION}
+                ):
+                    await self._save(
+                        session,
+                        contact,
+                        state=FlowState.ENTERING_LOCATION,
+                        context=context,
+                    )
+                    return HandlerOutcome(replies=self._location_prompt(locale))
+                if contact.flow_state is FlowState.ENTERING_LOCATION:
+                    # Даже если координаты уже были (изменение локации) — снова шаг адреса.
+                    await self._save(
+                        session,
+                        contact,
+                        state=FlowState.ENTERING_LOCATION,
+                        context=context,
+                    )
+                    return HandlerOutcome(replies=self._location_prompt(locale))
+                if contact.flow_state is FlowState.CHOOSING_DATE:
+                    return await self._open_calendar(
+                        session, contact, locale, context
+                    )
+                if draft.fulfillment_type is FulfillmentType.PICKUP or (
+                    draft.fulfillment_type is FulfillmentType.DELIVERY
+                    and draft.delivery_lat is not None
+                    and draft.delivery_lng is not None
+                    and contact.flow_state is FlowState.REVIEWING_DRAFT
+                ):
+                    settings = await BusinessSettingsRepository(
+                        session
+                    ).get_flow_settings()
+                    await self._save(
+                        session,
+                        contact,
+                        state=FlowState.REVIEWING_DRAFT,
+                        context=context,
+                    )
+                    return HandlerOutcome(
+                        replies=[await self._review_reply(session, locale, draft, settings)]
+                    )
+                return await self._fulfillment_outcome(
+                    session, contact, locale, context
+                )
+
+            if raw:
+                return await self._cart_outcome(
+                    session, contact, locale, context, state=FlowState.CART
+                )
+            return await self._catalog_outcome(session, contact, locale, context)
+        except OrderFlowError as exc:
+            return HandlerOutcome(
+                replies=[
+                    Reply(
+                        self._flow_error_text(locale, exc.code),
+                        self._menu(locale),
+                    )
+                ]
+            )
+
+    async def _handle_location(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        context = self._copy_context(contact)
+        draft_id = self._draft_id(context)
+        booking = self._booking(session)
+        if draft_id is None or event.location is None:
+            return await self._location_lost(session, contact, locale, context)
+        try:
+            order = await booking.set_location(
+                order_id=draft_id,
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                latitude=event.location.latitude,
+                longitude=event.location.longitude,
+                accuracy=event.location.horizontal_accuracy,
+            )
+        except OrderFlowError as exc:
+            if exc.code == LOCATION_INVALID:
+                return self._repeat_location(locale)
+            return await self._location_lost(session, contact, locale, context)
+
+        await self._save(
+            session, contact, state=FlowState.REVIEWING_DRAFT, context=context
+        )
+        settings = await BusinessSettingsRepository(session).get_flow_settings()
+        lat = order.delivery_lat
+        lng = order.delivery_lng
+        received = self._t.t(
+            locale,
+            "location.received",
+            lat=f"{lat:.6f}" if lat is not None else "",
+            lng=f"{lng:.6f}" if lng is not None else "",
+        )
+        review = await self._review_reply(session, locale, order, settings)
+        return HandlerOutcome(
+            replies=[Reply(received, remove_keyboard()), review]
+        )
+
+    async def _location_lost(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+    ) -> HandlerOutcome:
+        draft_id = self._draft_id(context)
+        if draft_id is not None:
+            await self._booking(session).expire_order_if_overdue(draft_id)
+        self._clear_draft_fields(context)
+        target = FlowState.CART if self._raw_cart(context) else FlowState.IDLE
+        await self._save(session, contact, state=target, context=context)
+        return HandlerOutcome(
+            replies=[
+                Reply(self._t.t(locale, "final.expired"), remove_keyboard()),
+                Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+            ]
+        )
+
+    def _repeat_location(self, locale: str) -> HandlerOutcome:
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    self._t.t(locale, "location.invalid"),
+                    location_request_keyboard(self._t.t(locale, "location.button")),
+                )
+            ]
+        )
+
+    def _location_prompt(self, locale: str) -> list[Reply]:
+        return [
+            Reply(
+                self._t.t(locale, "location.ask"),
+                location_request_keyboard(self._t.t(locale, "location.button")),
+            ),
+            Reply(
+                self._t.t(locale, "location.actions_hint"),
+                location_actions_inline_keyboard(self._t, locale),
+            ),
+        ]
+
+    # ---------- Ошибки и сброс ----------
+
+    def _flow_error_text(self, locale: str, code: str) -> str:
+        key = ERROR_TRANSLATION_KEYS.get(code, "error.stale_button")
+        return self._t.t(locale, key)
+
+    def _stale(self, locale: str) -> CallbackAnswer:
+        return CallbackAnswer(
+            text=self._t.t(locale, "error.stale_button"), show_alert=True
+        )
+
+    def _alert(self, locale: str, code: str) -> CallbackAnswer:
+        return CallbackAnswer(
+            text=self._flow_error_text(locale, code), show_alert=True
+        )
+
+    async def _handle_lost_draft(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        context: dict[str, Any],
+    ) -> None:
+        draft_id = self._draft_id(context)
+        if draft_id is not None:
+            await self._booking(session).expire_order_if_overdue(draft_id)
+        self._clear_draft_fields(context)
+        target = FlowState.CART if self._raw_cart(context) else FlowState.IDLE
+        await self._save(session, contact, state=target, context=context)
+
+    async def _callback_error(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        exc: OrderFlowError,
+    ) -> CallbackAnswer:
+        if exc.code in {ORDER_EXPIRED, STALE}:
+            await self._handle_lost_draft(session, contact, context)
+        return self._alert(locale, exc.code)
+
+    async def _draft_or_error(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        context: dict[str, Any],
+    ) -> Any:
+        draft_id = self._draft_id(context)
+        if draft_id is None:
+            raise OrderFlowError(STALE)
+        draft = await self._booking(session).get_valid_draft(
+            customer_id=contact.customer_id,
+            conversation_id=contact.conversation_id,
+            draft_id=draft_id,
+        )
+        if draft is not None:
+            return draft
+        order = await OrderRepository(session).get(draft_id)
+        if (
+            order is None
+            or order.customer_id != contact.customer_id
+            or order.conversation_id != contact.conversation_id
+            or order.status not in {OrderStatus.DRAFT, OrderStatus.EXPIRED}
+        ):
+            raise OrderFlowError(STALE)
+        raise OrderFlowError(ORDER_EXPIRED)
+
+    async def _reset_flow(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        *,
+        clear_cart: bool,
+        state: FlowState,
+        reason: str,
+    ) -> dict[str, Any]:
+        context = self._copy_context(contact)
+        draft_id = self._draft_id(context)
+        if draft_id is not None:
+            await self._booking(session).cancel_draft(
+                order_id=draft_id,
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                reason=reason,
+            )
+        self._clear_draft_fields(context)
+        if clear_cart:
+            context.pop(CART_KEY, None)
+        return await self._save(session, contact, state=state, context=context)
+
+    # ---------- Callback-кнопки ----------
+
+    async def _handle_callback(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+    ) -> HandlerOutcome:
+        locale = contact.locale
+        if contact.handling_mode is HandlingMode.HUMAN:
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(
+                    text=self._t.t(locale, "support.human_mode"), show_alert=True
+                )
+            )
+
+        token = event.callback_token or ""
+        if token.startswith("lang:"):
+            return await self._select_language(session, token[len("lang:") :], contact)
+
+        if contact.language_code is None:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        if not token:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+
+        if token == "menu:language":
+            # Выбор языка не отменяет текущий шаг и черновик: меняется только
+            # язык новых сообщений, состояние диалога сохраняется.
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, "language.choose"),
+                        language_inline_keyboard(self._t, locale),
+                    )
+                ],
+            )
+
+        if token in MENU_SECTION_CALLBACKS:
+            if token in {"menu:order", "menu:catalog"}:
+                await self._reset_flow(
+                    session,
+                    contact,
+                    clear_cart=False,
+                    state=FlowState.BROWSING,
+                    reason="menu_catalog",
+                )
+                try:
+                    reply = await self._catalog_reply(session, locale)
+                except OrderFlowError as exc:  # pragma: no cover - каталог не зависит от корзины
+                    return HandlerOutcome(callback_answer=self._alert(locale, exc.code))
+                replies = self._maybe_done(locale, contact)
+                replies.append(reply)
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(), replies=replies
+                )
+            await self._reset_flow(
+                session,
+                contact,
+                clear_cart=False,
+                state=FlowState.IDLE,
+                reason="menu_section",
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(
+                    text=self._t.t(locale, "error.section_unavailable"),
+                    show_alert=True,
+                )
+            )
+
+        if token == "nav:menu":
+            await self._reset_flow(
+                session,
+                contact,
+                clear_cart=False,
+                state=FlowState.IDLE,
+                reason="nav_menu",
+            )
+            replies = self._maybe_done(locale, contact)
+            replies.append(
+                Reply(self._t.t(locale, "menu.title"), self._menu(locale))
+            )
+            return HandlerOutcome(callback_answer=CallbackAnswer(), replies=replies)
+
+        if token == "flow:cancel":
+            return await self._cancel_callback(session, contact, locale)
+
+        if token == "catalog:open" or token.startswith(("cat:", "cart:")):
+            return await self._catalog_callback(session, token, contact, locale)
+        if token.startswith("cal:"):
+            return await self._calendar_callback(session, token, contact, locale)
+        if token.startswith("ff:"):
+            return await self._fulfillment_callback(session, token, contact, locale)
+        if token.startswith("review:"):
+            return await self._review_callback(session, token, contact, locale)
+
+        return HandlerOutcome(callback_answer=self._stale(locale))
+
+    async def _cancel_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        await self._reset_flow(
+            session,
+            contact,
+            clear_cart=True,
+            state=FlowState.IDLE,
+            reason="customer_cancelled_draft",
+        )
+        if contact.flow_state is FlowState.ENTERING_LOCATION:
+            replies = [
+                Reply(self._t.t(locale, "flow.cancelled"), remove_keyboard()),
+                Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+            ]
+        else:
+            replies = [
+                Reply(self._t.t(locale, "flow.cancelled"), self._menu(locale))
+            ]
+        return HandlerOutcome(callback_answer=CallbackAnswer(), replies=replies)
+
+    def _maybe_done(self, locale: str, contact: ContactContext) -> list[Reply]:
+        """Убрать reply-клавиатуру геолокации, если она могла остаться на экране."""
+        if contact.flow_state is FlowState.ENTERING_LOCATION:
+            return [Reply(self._t.t(locale, "common.done"), remove_keyboard())]
+        return []
+
+    # ---------- Каталог и корзина ----------
+
+    async def _catalog_callback(
+        self,
+        session: AsyncSession,
+        token: str,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        if contact.flow_state not in CATALOG_ALLOWED_STATES:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        context = self._copy_context(contact)
+        try:
+            if token == "catalog:open":
+                return await self._catalog_outcome(session, contact, locale, context)
+            if token == "cat:noop":
+                return HandlerOutcome(callback_answer=CallbackAnswer())
+            if token == "cart:view":
+                return await self._cart_outcome(
+                    session, contact, locale, context, state=FlowState.CART
+                )
+            if token == "cart:checkout":
+                if not self._raw_cart(context):
+                    raise OrderFlowError(CART_EMPTY)
+                return await self._open_calendar(session, contact, locale, context)
+
+            parts = token.split(":")
+            action = parts[0]
+            if len(parts) != 3:
+                return HandlerOutcome(callback_answer=self._stale(locale))
+            verb, sku = parts[1], parts[2]
+            if action == "cat" and verb == "open":
+                reply = await self._product_reply(session, locale, context, sku)
+                if reply is None:
+                    raise OrderFlowError(PRODUCT_UNAVAILABLE)
+                await self._save(
+                    session, contact, state=FlowState.BROWSING, context=context
+                )
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(), replies=[reply]
+                )
+            if action == "cat" and verb in {"inc", "dec", "add"}:
+                return await self._mutate_product_cart(
+                    session, contact, locale, context, sku, verb, from_cart=False
+                )
+            if action == "cart" and verb in {"inc", "dec"}:
+                return await self._mutate_product_cart(
+                    session, contact, locale, context, sku, verb, from_cart=True
+                )
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        except OrderFlowError as exc:
+            return HandlerOutcome(
+                callback_answer=await self._callback_error(
+                    session, contact, locale, context, exc
+                )
+            )
+
+    async def _mutate_product_cart(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        sku: str,
+        verb: str,
+        *,
+        from_cart: bool,
+    ) -> HandlerOutcome:
+        view = await ProductRepository(session).get_by_sku(sku, locale)
+        if view is None or not view.is_active or not view.has_all_translations:
+            raise OrderFlowError(PRODUCT_UNAVAILABLE)
+        raw = self._raw_cart(context)
+        product_key = str(view.id)
+        existing_units = 0
+        for entry in raw:
+            if str(entry.get("product_id")) == product_key:
+                try:
+                    existing_units += int(entry.get("units", 0))
+                except (TypeError, ValueError):
+                    continue
+        if verb == "dec":
+            new_units = max(0, existing_units - 1)
+        else:
+            new_units = existing_units + 1
+        if new_units > 99:
+            raise OrderFlowError(INVALID_QUANTITY)
+
+        new_raw: list[dict[str, Any]] = []
+        for entry in raw:
+            if str(entry.get("product_id")) == product_key:
+                continue
+            new_raw.append(entry)
+        if new_units > 0:
+            new_raw.append({"product_id": product_key, "units": new_units})
+
+        next_state = (
+            FlowState.CART if from_cart or verb == "add" else FlowState.BROWSING
+        )
+        error_answer = await self._apply_cart_change(
+            session,
+            contact,
+            locale,
+            context,
+            new_raw,
+            next_state=next_state,
+        )
+        if error_answer is not None:
+            return HandlerOutcome(callback_answer=error_answer)
+
+        if from_cart or verb == "add":
+            reply = await self._cart_reply(session, locale, new_raw)
+        else:
+            reply = await self._product_reply(session, locale, context, sku)
+            if reply is None:  # pragma: no cover - товар проверен выше
+                raise OrderFlowError(PRODUCT_UNAVAILABLE)
+        return HandlerOutcome(callback_answer=CallbackAnswer(), replies=[reply])
+
+    async def _apply_cart_change(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        new_raw: list[dict[str, Any]],
+        *,
+        next_state: FlowState,
+    ) -> CallbackAnswer | None:
+        booking = self._booking(session)
+        draft_id = self._draft_id(context)
+        if draft_id is not None:
+            try:
+                result = await booking.change_cart(
+                    customer_id=contact.customer_id,
+                    conversation_id=contact.conversation_id,
+                    locale=locale,
+                    raw_cart_items=new_raw,
+                    existing_draft_id=draft_id,
+                )
+            except OrderFlowError as exc:
+                return await self._callback_error(
+                    session, contact, locale, context, exc
+                )
+            if result is not None:
+                context[DRAFT_KEY] = str(result.order.id)
+                context[DATE_KEY] = result.order.scheduled_date.isoformat()
+            else:
+                await booking.expire_order_if_overdue(draft_id)
+                self._clear_draft_fields(context)
+        if new_raw:
+            context[CART_KEY] = [dict(item) for item in new_raw]
+        else:
+            context.pop(CART_KEY, None)
+        await self._save(session, contact, state=next_state, context=context)
+        return None
+
+    def _units_for(self, context: dict[str, Any], product_id: uuid.UUID) -> int:
+        total = 0
+        for entry in self._raw_cart(context):
+            if str(entry.get("product_id")) != str(product_id):
+                continue
+            try:
+                total += max(0, int(entry.get("units", 0)))
+            except (TypeError, ValueError):
+                continue
+        return total
+
+    # ---------- Экраны ----------
+
+    async def _catalog_reply(self, session: AsyncSession, locale: str) -> Reply:
+        products = await ProductRepository(session).list_active(locale)
+        lines = [self._t.t(locale, "catalog.title"), ""]
+        buttons: list[tuple[str, str]] = []
+        for product in products:
+            price = format_money(product.price, locale)
+            lines.append(f"{product.name} — {price} / {product.unit_label}")
+            buttons.append((product.sku, f"{product.name} — {price}"))
+        return Reply(
+            "\n".join(lines),
+            catalog_inline_keyboard(self._t, locale, buttons),
+        )
+
+    async def _product_reply(
+        self,
+        session: AsyncSession,
+        locale: str,
+        context: dict[str, Any],
+        sku: str,
+    ) -> Reply | None:
+        view = await ProductRepository(session).get_by_sku(sku, locale)
+        if view is None or not view.is_active or not view.has_all_translations:
+            return None
+        units = self._units_for(context, view.id)
+        parts = [
+            view.name,
+            view.description,
+            "",
+            f"{format_money(view.price, locale)} / {view.unit_label}",
+        ]
+        if view.pack_size > 1:
+            parts.append(self._t.t(locale, "catalog.pack_hint"))
+        parts.extend(
+            ["", f"{self._t.t(locale, 'catalog.quantity')}: {units}"]
+        )
+        return Reply(
+            "\n".join(parts),
+            product_inline_keyboard(self._t, locale, sku=view.sku, units=units),
+        )
+
+    async def _cart_reply(
+        self,
+        session: AsyncSession,
+        locale: str,
+        raw_items: list[dict[str, Any]],
+    ) -> Reply:
+        items = await self._booking(session).resolve_cart(locale, raw_items)
+        if not items:
+            text = "\n".join(
+                [self._t.t(locale, "cart.title"), "", self._t.t(locale, "cart.empty")]
+            )
+            return Reply(text, cart_inline_keyboard(self._t, locale, []))
+        lines = [self._t.t(locale, "cart.title"), ""]
+        for item in items:
+            lines.append(
+                self._t.t(
+                    locale,
+                    "cart.item",
+                    name=item.name,
+                    qty=str(item.units),
+                    unit=item.unit_label,
+                    total=format_money(item.line_total, locale),
+                )
+            )
+        subtotal = quantize_money(
+            sum((item.line_total for item in items), start=ZERO)
+        )
+        lines.extend(
+            [
+                "",
+                f"{self._t.t(locale, 'cart.total')}: {format_money(subtotal, locale)}",
+            ]
+        )
+        return Reply(
+            "\n".join(lines),
+            cart_inline_keyboard(
+                self._t,
+                locale,
+                [(item.sku, item.name, item.units) for item in items],
+            ),
+        )
+
+    async def _cart_outcome(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        *,
+        state: FlowState,
+    ) -> HandlerOutcome:
+        reply = await self._cart_reply(session, locale, self._raw_cart(context))
+        await self._save(session, contact, state=state, context=context)
+        return HandlerOutcome(callback_answer=CallbackAnswer(), replies=[reply])
+
+    async def _catalog_outcome(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+    ) -> HandlerOutcome:
+        reply = await self._catalog_reply(session, locale)
+        await self._save(
+            session, contact, state=FlowState.BROWSING, context=context
+        )
+        return HandlerOutcome(callback_answer=CallbackAnswer(), replies=[reply])
+
+    # ---------- Календарь ----------
+
+    async def _calendar_callback(
+        self,
+        session: AsyncSession,
+        token: str,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        context = self._copy_context(contact)
+        if token == "cal:noop":
+            return HandlerOutcome(callback_answer=CallbackAnswer())
+        if contact.flow_state is not FlowState.CHOOSING_DATE:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        try:
+            if token == "cal:close":
+                return await self._cart_outcome(
+                    session, contact, locale, context, state=FlowState.CART
+                )
+            parts = token.split(":")
+            if len(parts) == 3 and parts[1] == "nav":
+                year_s, month_s = parts[2].split("-", 1)
+                year, month = int(year_s), int(month_s)
+                if year < 2000 or not (1 <= month <= 12):
+                    return HandlerOutcome(callback_answer=self._stale(locale))
+                settings = await BusinessSettingsRepository(
+                    session
+                ).get_flow_settings()
+                today = business_date(self._now(), settings.timezone)
+                first = date(year, month, 1)
+                min_month = date(today.year, today.month, 1)
+                max_day = today + timedelta(days=settings.preorder_horizon_days)
+                max_month = date(max_day.year, max_day.month, 1)
+                if first < min_month or first > max_month:
+                    return HandlerOutcome(callback_answer=self._stale(locale))
+                return await self._open_calendar(
+                    session, contact, locale, context, year=year, month=month
+                )
+            if len(parts) == 3 and parts[1] in {"pick", "full", "unavail"}:
+                try:
+                    target = date.fromisoformat(parts[2])
+                except ValueError:
+                    return HandlerOutcome(callback_answer=self._stale(locale))
+                if parts[1] == "pick":
+                    return await self._pick_date(
+                        session, contact, locale, context, target
+                    )
+                return await self._calendar_day_alert(
+                    session, contact, locale, context, target
+                )
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        except OrderFlowError as exc:
+            return HandlerOutcome(
+                callback_answer=await self._callback_error(
+                    session, contact, locale, context, exc
+                )
+            )
+
+    async def _open_calendar(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        *,
+        year: int | None = None,
+        month: int | None = None,
+    ) -> HandlerOutcome:
+        booking = self._booking(session)
+        now = self._now()
+        settings = await BusinessSettingsRepository(session).get_flow_settings()
+        today = business_date(now, settings.timezone)
+        if year is None or month is None:
+            selected = self._selected_date(context)
+            anchor = selected if selected is not None and selected >= today else today
+            year, month = anchor.year, anchor.month
+        items = await booking.resolve_cart(locale, self._raw_cart(context))
+        if not items:
+            raise OrderFlowError(CART_EMPTY)
+        draft = await booking.get_valid_draft(
+            customer_id=contact.customer_id,
+            conversation_id=contact.conversation_id,
+            draft_id=self._draft_id(context),
+        )
+        if draft is None and self._draft_id(context) is not None:
+            self._clear_draft_fields(context)
+        exclude_id = draft.id if draft is not None else None
+        days: set[date] = {
+            day
+            for week in month_calendar(year, month)
+            for day in week
+            if day is not None
+        }
+        days.add(today)
+        days.add(today + timedelta(days=1))
+        states = await booking.date_states(
+            items,
+            days,
+            exclude_order_id=exclude_id,
+            settings=settings,
+            now=now,
+        )
+        parts = [
+            self._t.t(locale, "calendar.title"),
+            self._t.t(locale, "calendar.one_date_hint"),
+        ]
+        if any(item.rule.same_day_ready_stock for item in items):
+            available, qty = await booking.today_juice_stock(
+                items, exclude_order_id=exclude_id, settings=settings, now=now
+            )
+            if available:
+                parts.append(
+                    self._t.t(locale, "juice.today_available", qty=str(qty))
+                )
+            else:
+                parts.append(self._t.t(locale, "juice.today_unavailable"))
+        selected = self._selected_date(context)
+        if selected is not None and draft is not None:
+            parts.append(
+                self._t.t(
+                    locale,
+                    "calendar.selected",
+                    date=format_date(selected, locale),
+                )
+            )
+        keyboard = calendar_inline_keyboard(
+            self._t,
+            locale,
+            year=year,
+            month=month,
+            states=states,
+            today=today,
+            horizon_days=settings.preorder_horizon_days,
+        )
+        await self._save(
+            session, contact, state=FlowState.CHOOSING_DATE, context=context
+        )
+        return HandlerOutcome(
+            callback_answer=CallbackAnswer(),
+            replies=[Reply("\n".join(parts), keyboard)],
+        )
+
+    async def _pick_date(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        target: date,
+    ) -> HandlerOutcome:
+        raw = self._raw_cart(context)
+        if not raw:
+            raise OrderFlowError(CART_EMPTY)
+        result = await self._booking(session).select_date(
+            customer_id=contact.customer_id,
+            conversation_id=contact.conversation_id,
+            locale=locale,
+            raw_cart_items=raw,
+            target_date=target,
+            existing_draft_id=self._draft_id(context),
+            reset_fulfillment=True,
+        )
+        context[CART_KEY] = [
+            {"product_id": str(item.product_id), "units": item.units}
+            for item in result.items
+        ]
+        context[DRAFT_KEY] = str(result.order.id)
+        context[DATE_KEY] = result.order.scheduled_date.isoformat()
+        context.pop(FULFILLMENT_KEY, None)
+        context.pop(ZONE_KEY, None)
+        await self._save(
+            session, contact, state=FlowState.CHOOSING_FULFILLMENT, context=context
+        )
+        reply = await self._fulfillment_reply(session, locale, context)
+        return HandlerOutcome(callback_answer=CallbackAnswer(), replies=[reply])
+
+    async def _calendar_day_alert(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        target: date,
+    ) -> HandlerOutcome:
+        booking = self._booking(session)
+        now = self._now()
+        settings = await BusinessSettingsRepository(session).get_flow_settings()
+        today = business_date(now, settings.timezone)
+        items = await booking.resolve_cart(locale, self._raw_cart(context))
+        if not items:
+            raise OrderFlowError(CART_EMPTY)
+        draft = await booking.get_valid_draft(
+            customer_id=contact.customer_id,
+            conversation_id=contact.conversation_id,
+            draft_id=self._draft_id(context),
+        )
+        exclude_id = draft.id if draft is not None else None
+        states = await booking.date_states(
+            items,
+            [target],
+            exclude_order_id=exclude_id,
+            settings=settings,
+            now=now,
+        )
+        if settings.orders_paused:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, ORDERS_PAUSED)
+            )
+        state = states.get(target, DateState.UNAVAILABLE)
+        if state is DateState.AVAILABLE:
+            # Кнопка устарела: дата уже доступна, нужно открыть календарь заново.
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        if state is DateState.FULL:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, DATE_FULL)
+            )
+        if target == today and any(item.rule.same_day_ready_stock for item in items):
+            available, _qty = await booking.today_juice_stock(
+                items, exclude_order_id=exclude_id, settings=settings, now=now
+            )
+            if not available:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, JUICE_UNAVAILABLE_TODAY)
+                )
+        return HandlerOutcome(callback_answer=self._alert(locale, DATE_UNAVAILABLE))
+
+    async def _nasr_estimate(self, session: AsyncSession) -> Decimal:
+        delivery = DeliveryRepository(session)
+        zone = await delivery.get_active_zone("nasr_city")
+        if zone is not None:
+            estimate = await delivery.get_active_estimate(zone.id, now=self._now())
+            if estimate is not None:
+                return estimate
+        return DEFAULT_NASR_CITY_ESTIMATE
+
+    async def _fulfillment_reply(
+        self,
+        session: AsyncSession,
+        locale: str,
+        context: dict[str, Any],
+    ) -> Reply:
+        estimate = await self._nasr_estimate(session)
+        parts: list[str] = []
+        selected = self._selected_date(context)
+        if selected is not None:
+            parts.append(
+                self._t.t(
+                    locale, "calendar.selected", date=format_date(selected, locale)
+                )
+            )
+            parts.append("")
+        parts.append(self._t.t(locale, "fulfillment.title"))
+        return Reply(
+            "\n".join(parts),
+            fulfillment_inline_keyboard(
+                self._t, locale, nasr_fee=f"{estimate:.2f}"
+            ),
+        )
+
+    async def _fulfillment_outcome(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+    ) -> HandlerOutcome:
+        reply = await self._fulfillment_reply(session, locale, context)
+        await self._save(
+            session,
+            contact,
+            state=FlowState.CHOOSING_FULFILLMENT,
+            context=context,
+        )
+        return HandlerOutcome(callback_answer=CallbackAnswer(), replies=[reply])
+
+    # ---------- Способ получения и резюме ----------
+
+    async def _fulfillment_callback(
+        self,
+        session: AsyncSession,
+        token: str,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        context = self._copy_context(contact)
+        if token == "ff:nasr" or token == "ff:outside":
+            if contact.flow_state not in {
+                FlowState.CHOOSING_FULFILLMENT,
+                FlowState.ENTERING_LOCATION,
+            }:
+                return HandlerOutcome(callback_answer=self._stale(locale))
+            zone_code = DELIVERY_ZONE_CODES[token.split(":", 1)[1]]
+            try:
+                draft = await self._draft_or_error(session, contact, context)
+                zone = await DeliveryRepository(session).get_active_zone(zone_code)
+                if zone is None:
+                    raise OrderFlowError(FULFILLMENT_REQUIRED)
+                order = await self._booking(session).set_fulfillment(
+                    order_id=draft.id,
+                    customer_id=contact.customer_id,
+                    conversation_id=contact.conversation_id,
+                    zone_code=zone_code,
+                )
+            except OrderFlowError as exc:
+                return HandlerOutcome(
+                    callback_answer=await self._callback_error(
+                        session, contact, locale, context, exc
+                    )
+                )
+            context[FULFILLMENT_KEY] = "delivery"
+            context[ZONE_KEY] = str(order.delivery_zone_id or zone.id)
+            await self._save(
+                session,
+                contact,
+                state=FlowState.ENTERING_LOCATION,
+                context=context,
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=self._location_prompt(locale),
+            )
+
+        if token == "ff:pickup":
+            if contact.flow_state not in {
+                FlowState.CHOOSING_FULFILLMENT,
+                FlowState.ENTERING_LOCATION,
+            }:
+                return HandlerOutcome(callback_answer=self._stale(locale))
+            try:
+                draft = await self._draft_or_error(session, contact, context)
+                order = await self._booking(session).set_fulfillment(
+                    order_id=draft.id,
+                    customer_id=contact.customer_id,
+                    conversation_id=contact.conversation_id,
+                    pickup=True,
+                )
+            except OrderFlowError as exc:
+                return HandlerOutcome(
+                    callback_answer=await self._callback_error(
+                        session, contact, locale, context, exc
+                    )
+                )
+            context[FULFILLMENT_KEY] = "pickup"
+            context.pop(ZONE_KEY, None)
+            settings = await BusinessSettingsRepository(session).get_flow_settings()
+            await self._save(
+                session,
+                contact,
+                state=FlowState.REVIEWING_DRAFT,
+                context=context,
+            )
+            replies = self._maybe_done(locale, contact)
+            replies.append(await self._review_reply(session, locale, order, settings))
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(), replies=replies
+            )
+
+        if token == "ff:back":
+            if contact.flow_state is FlowState.ENTERING_LOCATION:
+                reply = await self._fulfillment_reply(session, locale, context)
+                await self._save(
+                    session,
+                    contact,
+                    state=FlowState.CHOOSING_FULFILLMENT,
+                    context=context,
+                )
+                replies = self._maybe_done(locale, contact)
+                replies.append(reply)
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(), replies=replies
+                )
+            if contact.flow_state is FlowState.CHOOSING_FULFILLMENT:
+                try:
+                    return await self._open_calendar(
+                        session, contact, locale, context
+                    )
+                except OrderFlowError as exc:
+                    return HandlerOutcome(
+                        callback_answer=await self._callback_error(
+                            session, contact, locale, context, exc
+                        )
+                    )
+            return HandlerOutcome(callback_answer=self._stale(locale))
+
+        return HandlerOutcome(callback_answer=self._stale(locale))
+
+    async def _review_callback(
+        self,
+        session: AsyncSession,
+        token: str,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        if token not in {"review:submit", "review:edit", "review:location"}:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        if contact.flow_state is not FlowState.REVIEWING_DRAFT:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        context = self._copy_context(contact)
+        if token == "review:edit":
+            try:
+                await self._draft_or_error(session, contact, context)
+                return await self._cart_outcome(
+                    session, contact, locale, context, state=FlowState.CART
+                )
+            except OrderFlowError as exc:
+                return HandlerOutcome(
+                    callback_answer=await self._callback_error(
+                        session, contact, locale, context, exc
+                    )
+                )
+        if token == "review:location":
+            try:
+                draft = await self._draft_or_error(session, contact, context)
+                if draft.fulfillment_type is not FulfillmentType.DELIVERY:
+                    raise OrderFlowError(STALE)
+            except OrderFlowError as exc:
+                return HandlerOutcome(
+                    callback_answer=await self._callback_error(
+                        session, contact, locale, context, exc
+                    )
+                )
+            await self._save(
+                session,
+                contact,
+                state=FlowState.ENTERING_LOCATION,
+                context=context,
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=self._location_prompt(locale),
+            )
+
+        # review:submit
+        try:
+            draft = await self._draft_or_error(session, contact, context)
+            await self._booking(session).submit_order(
+                order_id=draft.id,
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                locale=locale,
+            )
+        except OrderFlowError as exc:
+            return HandlerOutcome(
+                callback_answer=await self._callback_error(
+                    session, contact, locale, context, exc
+                )
+            )
+        context.clear()
+        await self._save(
+            session,
+            contact,
+            state=FlowState.AWAITING_ADMIN_APPROVAL,
+            context=context,
+        )
+        return HandlerOutcome(
+            callback_answer=CallbackAnswer(),
+            replies=[
+                Reply(self._t.t(locale, "review.sent"), self._menu(locale))
+            ],
+        )
+
+    async def _review_reply(
+        self,
+        session: AsyncSession,
+        locale: str,
+        order: Any,
+        settings: FlowSettings,
+    ) -> Reply:
+        items = await OrderRepository(session).get_items(order.id)
+        parts = [self._t.t(locale, "review.title"), "", self._t.t(locale, "review.items")]
+        for item in items:
+            line = (
+                f"• {item.product_name_snapshot} — {item.units} × "
+                f"{item.unit_label_snapshot} — "
+                f"{format_money(item.line_total, locale)}"
+            )
+            if item.fulfillment_mode is FulfillmentMode.READY_STOCK:
+                line += f" ({self._t.t(locale, 'review.today_stock_tag')})"
+            parts.append(line)
+        parts.extend(
+            [
+                "",
+                f"{self._t.t(locale, 'review.date')}: "
+                f"{format_date(order.scheduled_date, locale)}",
+            ]
+        )
+        is_delivery = order.fulfillment_type is FulfillmentType.DELIVERY
+        if is_delivery:
+            delivery = DeliveryRepository(session)
+            zone = (
+                await delivery.get_zone(order.delivery_zone_id)
+                if order.delivery_zone_id is not None
+                else None
+            )
+            pricing_mode = (
+                zone.pricing_mode if zone is not None else PricingMode.NEGOTIATED
+            )
+            estimate: Decimal | None = None
+            if pricing_mode is PricingMode.ESTIMATE and zone is not None:
+                estimate = await delivery.get_active_estimate(
+                    zone.id, now=self._now()
+                )
+                if estimate is None:
+                    estimate = DEFAULT_NASR_CITY_ESTIMATE
+            if estimate is not None:
+                fulfillment_label = self._t.t(
+                    locale, "fulfillment.nasr_city", fee=f"{estimate:.2f}"
+                )
+                fee_text = self._t.t(
+                    locale, "review.delivery_nasr_estimate", fee=f"{estimate:.2f}"
+                )
+                fee_text = (
+                    fee_text
+                    + "\n"
+                    + self._t.t(locale, "review.delivery_estimate_note")
+                )
+            else:
+                fulfillment_label = self._t.t(
+                    locale, "fulfillment.outside_nasr_city"
+                )
+                fee_text = self._t.t(locale, "review.delivery_negotiated")
+            parts.append(
+                f"{self._t.t(locale, 'review.fulfillment')}: {fulfillment_label}"
+            )
+            if order.delivery_lat is not None and order.delivery_lng is not None:
+                parts.append(
+                    self._t.t(
+                        locale,
+                        "review.location_line",
+                        lat=f"{order.delivery_lat:.6f}",
+                        lng=f"{order.delivery_lng:.6f}",
+                    )
+                )
+            parts.extend(
+                [
+                    f"{self._t.t(locale, 'review.delivery_fee')}:",
+                    fee_text,
+                    "",
+                    f"{self._t.t(locale, 'review.items')}: "
+                    f"{format_money(order.subtotal, locale)}",
+                    self._t.t(locale, "review.total_pending"),
+                ]
+            )
+        else:
+            parts.append(
+                f"{self._t.t(locale, 'review.fulfillment')}: "
+                f"{self._t.t(locale, 'fulfillment.pickup')}"
+            )
+            parts.append(self._t.t(locale, "fulfillment.pickup_hint"))
+            if settings.pickup_address:
+                parts.append(
+                    self._t.t(
+                        locale,
+                        "fulfillment.pickup_address",
+                        address=settings.pickup_address,
+                    )
+                )
+            if settings.pickup_hours:
+                parts.append(
+                    self._t.t(
+                        locale,
+                        "fulfillment.pickup_hours",
+                        hours=settings.pickup_hours,
+                    )
+                )
+            parts.extend(
+                [
+                    f"{self._t.t(locale, 'review.delivery_fee')}: "
+                    f"{self._t.t(locale, 'review.delivery_free')}",
+                    "",
+                    f"{self._t.t(locale, 'cart.total')}: "
+                    + format_money(
+                        order.total if order.total is not None else order.subtotal,
+                        locale,
+                    ),
+                ]
+            )
+        parts.extend(
+            [
+                "",
+                self._t.t(locale, "review.pay_on_receipt"),
+                self._t.t(locale, "review.pending_note"),
+            ]
+        )
+        return Reply(
+            "\n".join(parts),
+            review_inline_keyboard(self._t, locale, is_delivery=is_delivery),
+        )
+
+    # ---------- Язык ----------
+
+    async def _select_language(
+        self,
+        session: AsyncSession,
+        code: str,
+        contact: ContactContext,
+    ) -> HandlerOutcome:
+        if code not in SUPPORTED_LOCALES:
+            return HandlerOutcome(callback_answer=self._stale(contact.locale))
+
+        onboarding = contact.language_code is None
+        source = LanguageSource.ONBOARDING if onboarding else LanguageSource.SETTINGS
+        await CustomerRepository(session).set_language(
+            contact.customer_id, code, source=source
+        )
+        if onboarding:
+            # Первый выбор языка: приветствие и главное меню, сценарий ещё не начат.
+            await self._reset_flow(
+                session,
+                contact,
+                clear_cart=True,
+                state=FlowState.IDLE,
+                reason="language_selected",
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(code, "welcome"),
+                        main_menu_keyboard(self._t, code, include_about=True),
+                    )
+                ],
+            )
+
+        # Смена языка уже выбравшим клиентом не трогает flow_state, контекст и
+        # черновик: новые сообщения и кнопки приходят на выбранном языке, а
+        # текущий шаг можно продолжить.
+        if contact.flow_state is FlowState.ENTERING_LOCATION:
+            replies = [
+                Reply(
+                    self._t.t(code, "language.changed"),
+                    location_request_keyboard(self._t.t(code, "location.button")),
+                ),
+                Reply(
+                    self._t.t(code, "location.actions_hint"),
+                    location_actions_inline_keyboard(self._t, code),
+                ),
+            ]
+        else:
+            replies = [
+                Reply(
+                    self._t.t(code, "language.changed"),
+                    main_menu_keyboard(self._t, code, include_about=True),
+                )
+            ]
+        return HandlerOutcome(
+            callback_answer=CallbackAnswer(),
+            replies=replies,
+        )
+
+    # ---------- Помощники ----------
 
     async def _go_idle(self, session: AsyncSession, contact: ContactContext) -> None:
         if contact.flow_state is not FlowState.IDLE:
@@ -187,78 +1744,6 @@ class BotHandler:
             language_code=language_code,
         )
 
-    # ---------- Callback-кнопки ----------
-
-    async def _handle_callback(
-        self,
-        session: AsyncSession,
-        event: InboundEvent,
-        contact: ContactContext,
-    ) -> HandlerOutcome:
-        locale = contact.locale
-        if contact.handling_mode is HandlingMode.HUMAN:
-            return HandlerOutcome(
-                callback_answer=CallbackAnswer(
-                    text=self._t.t(locale, "support.human_mode"), show_alert=True
-                )
-            )
-
-        token = event.callback_token or ""
-        if token.startswith("lang:"):
-            return await self._select_language(session, token[len("lang:") :], contact)
-
-        if contact.language_code is None:
-            return HandlerOutcome(callback_answer=self._stale(locale))
-
-        if token == "menu:language":
-            return HandlerOutcome(
-                callback_answer=CallbackAnswer(),
-                replies=[
-                    Reply(
-                        self._t.t(locale, "language.choose"),
-                        language_inline_keyboard(self._t, locale),
-                    )
-                ],
-            )
-        if token in MENU_SECTION_CALLBACKS:
-            return HandlerOutcome(
-                callback_answer=CallbackAnswer(
-                    text=self._t.t(locale, "error.section_unavailable"),
-                    show_alert=True,
-                )
-            )
-        return HandlerOutcome(callback_answer=self._stale(locale))
-
-    async def _select_language(
-        self,
-        session: AsyncSession,
-        code: str,
-        contact: ContactContext,
-    ) -> HandlerOutcome:
-        if code not in SUPPORTED_LOCALES:
-            return HandlerOutcome(callback_answer=self._stale(contact.locale))
-
-        onboarding = contact.language_code is None
-        source = LanguageSource.ONBOARDING if onboarding else LanguageSource.SETTINGS
-        await CustomerRepository(session).set_language(
-            contact.customer_id, code, source=source
-        )
-        await ConversationRepository(session).set_language_state(
-            contact.conversation_id, flow_state=FlowState.IDLE
-        )
-        text_key = "welcome" if onboarding else "language.changed"
-        return HandlerOutcome(
-            callback_answer=CallbackAnswer(),
-            replies=[
-                Reply(
-                    self._t.t(code, text_key),
-                    main_menu_keyboard(self._t, code, include_about=True),
-                )
-            ],
-        )
-
-    # ---------- Помощники ----------
-
     def _language_chooser(self) -> Reply:
         locale = FALLBACK_LOCALE
         return Reply(
@@ -268,8 +1753,3 @@ class BotHandler:
 
     def _menu(self, locale: str) -> dict[str, Any]:
         return main_menu_keyboard(self._t, locale, include_about=True)
-
-    def _stale(self, locale: str) -> CallbackAnswer:
-        return CallbackAnswer(
-            text=self._t.t(locale, "error.stale_button"), show_alert=True
-        )
