@@ -34,21 +34,29 @@ services:
       - key: AI_ENABLED
         value: "true"
       - key: AI_PROVIDER_CHAIN
-        value: gemini,cloudflare,groq
+        value: gemini,cloudflare,openrouter
       - key: AI_PROVIDER_CHAIN_VERSION
-        value: v1
+        value: v2
       - key: AI_POLICY_VERSION
         value: v1
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODELS
+        value: gemini-3.1-flash-lite-preview
       - key: CLOUDFLARE_ACCOUNT_ID
         sync: false
       - key: CLOUDFLARE_API_TOKEN
         sync: false
       - key: CLOUDFLARE_MODEL
         sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: nvidia/nemotron-3.5-super-vl:free
+      - key: OPENROUTER_FALLBACK_MODELS
+        value: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,openrouter/free
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL

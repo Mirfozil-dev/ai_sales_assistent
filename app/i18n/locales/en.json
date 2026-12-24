@@ -127,6 +127,7 @@
   "ai.consent.buttons_only": "Buttons only",
   "ai.provider.gemini": "Google Gemini",
   "ai.provider.cloudflare": "Cloudflare Workers AI",
+  "ai.provider.openrouter": "OpenRouter",
   "ai.provider.groq": "Groq",
   "ai.consent.granted": "Consent received. You can now ask questions by text.",
   "ai.consent.needs_resend": "Consent accepted. Please send your question again.",

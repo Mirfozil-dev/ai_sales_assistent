@@ -305,6 +305,7 @@ def _settings(**overrides: Any) -> Settings:
         "ai_provider_chain": "gemini,cloudflare,groq",
         "gemini_api_key": TOKEN,
         "gemini_model": MODEL,
+        "gemini_fallback_models": "gemini-fallback",
     }
     values.update(overrides)
     return Settings(**values)
@@ -358,9 +359,69 @@ async def test_factory_chain_returns_none_when_provider_fails() -> None:
         await http.aclose()
     assert result is None
     assert faq is None
-    # Каждая операция: первая попытка + одна повторная при 5xx.
-    assert len(calls) == 4
+    # Каждая операция: основная модель (попытка + повтор при 5xx) и резервная
+    # модель Gemini (попытка + повтор при 5xx): 4 вызова × 2 операции.
+    assert len(calls) == 8
+    assert sum(MODEL in url for url in calls) == 4
+    assert sum("gemini-fallback" in url for url in calls) == 4
     assert chain.active_provider_names == ("gemini",)
+
+
+async def test_provider_falls_back_to_next_model_on_429_and_empty() -> None:
+    urls: list[str] = []
+
+    def quota_handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if MODEL in str(request.url):
+            return httpx.Response(429, json={"error": {"code": 429, "message": "quota"}})
+        return _gemini_response(json.dumps(EXTRACTION_JSON))
+
+    provider = _provider(quota_handler, fallback_models=["gemini-fallback"])
+    try:
+        result = await provider.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+        assert result == ExtractionResult.model_validate(EXTRACTION_JSON)
+        assert provider.model == "gemini-fallback"
+        assert provider.models == (MODEL, "gemini-fallback")
+    finally:
+        await provider.close()
+    # 429 не ретраится: сразу одна попытка резервной модели.
+    assert len(urls) == 2
+    assert MODEL in urls[0] and "gemini-fallback" in urls[1]
+
+    empty_urls: list[str] = []
+
+    def empty_handler(request: httpx.Request) -> httpx.Response:
+        empty_urls.append(str(request.url))
+        if MODEL in str(request.url):
+            return _gemini_response("   ")
+        return _gemini_response(json.dumps(EXTRACTION_JSON))
+
+    provider = _provider(empty_handler, fallback_models=["gemini-fallback"])
+    try:
+        result = await provider.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+        assert result is not None
+        assert provider.model == "gemini-fallback"
+    finally:
+        await provider.close()
+    assert len(empty_urls) == 2
+
+
+async def test_provider_model_fallback_does_not_bypass_invalid_schema() -> None:
+    urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        return _gemini_response(json.dumps({**EXTRACTION_JSON, "price": "110 EGP"}))
+
+    provider = _provider(handler, fallback_models=["gemini-fallback"])
+    try:
+        with pytest.raises(AIResponseInvalidError):
+            await provider.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    # Структурно невалидная схема отклоняется сразу, без резервной модели.
+    assert len(urls) == 1
+    assert MODEL in urls[0]
 
 
 async def test_provider_handles_valid_faq_result_and_rejects_bad_shape() -> None:

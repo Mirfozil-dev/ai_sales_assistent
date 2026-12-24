@@ -33,7 +33,8 @@
 | `INTERNAL_TICK_SECRET` | Сгенерировать самому (`openssl rand -hex 32`) | Render env | **да** | Да |
 | `GEMINI_API_KEY` | aistudio.google.com | Render env | **да** | Да (основной AI) |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | dash.cloudflare.com | Render env | ID — нет, токен — **да** | Резерв №1 (нужен минимум один резерв) |
-| `GROQ_API_KEY` | console.groq.com | Render env | **да** | Резерв №2 |
+| `OPENROUTER_API_KEY` | openrouter.ai → Keys | Render env | **да** | Резерв №2 (временно вместо Groq) |
+| `GROQ_API_KEY` | console.groq.com | Render env | **да** | Опционально (не в цепочке по умолчанию) |
 | Telegram ID админов/операторов | `@userinfobot` у каждого | Вводит Owner в `/admin` → «Администраторы» | нет | После запуска |
 
 ## 3. Telegram: бот и ID
@@ -135,7 +136,7 @@ openssl rand -hex 32
 3. Убедитесь, что в проекте **не подключён биллинг** (Google Cloud → Billing: аккаунт не привязан). Ключ должен быть создан в проекте без биллинга.
 4. Слева/в меню выберите **Get API key → Create API key** (можно создать новый проект или выбрать существующий без биллинга).
 5. Скопируйте ключ вида `AIza...` → **`GEMINI_API_KEY`**.
-6. **`GEMINI_MODEL`** — стартово `gemini-3.5-flash-lite` (если модель недоступна в вашем регионе/проекте, укажите доступную flash-модель; окончательно выберется на spike). Ключ и модель — в Render env.
+6. **`GEMINI_MODEL`** — стартово `gemini-3.5-flash-lite` (если модель недоступна в вашем регионе/проекте, укажите доступную flash-модель; окончательно выберется на spike). **`GEMINI_FALLBACK_MODELS`** — резервные модели Gemini через запятую, стартово `gemini-3.1-flash-lite-preview` (проверено 2026-12-24: отвечает быстрее и стабильнее при сбоях основной). Ключ и модели — в Render env.
 
 ### 7.2. Cloudflare Workers AI (резерв №1)
 
@@ -146,12 +147,13 @@ openssl rand -hex 32
 5. **`CLOUDFLARE_MODEL`** выберите на spike из моделей, доступных на Workers Free без платёжного метода (например, небольшая Llama/Qwen/GPT-OSS). Некоторые модели требуют платный способ оплаты и получат ошибку — такие не используем.
 6. Лимит: **10 000 Neurons в день**, сброс в 00:00 UTC; платный overage не подключается.
 
-### 7.3. Groq (резерв №2)
+### 7.3. OpenRouter (резерв №2, временно вместо Groq)
 
-1. Зарегистрируйтесь на **console.groq.com** (бесплатно, карта не нужна).
-2. **API Keys → Create API Key**, скопируйте ключ `gsk_...` → **`GROQ_API_KEY`**.
-3. **`GROQ_MODEL`** — например, `openai/gpt-oss-20b` или `openai/gpt-oss-120b` (точный список смотрите в консоли; лимиты бесплатного плана для этих моделей — 10 RPM / 100 RPD / 8K TPM / 200K TPD, могут меняться).
-4. Groq — второй резерв; 100 запросов в день — общий потолок, поэтому основной объём идёт через Gemini/Cloudflare.
+1. Зарегистрируйтесь на **openrouter.ai** (бесплатно; для `:free`-моделей карта и кредиты не нужны).
+2. **Keys → Create Key**, скопируйте ключ `sk-or-v1-...` → **`OPENROUTER_API_KEY`** (секрет, только Render env / локальный `.env`).
+3. **`OPENROUTER_MODEL`** — стартово `nvidia/nemotron-3.5-super-vl:free`; **`OPENROUTER_FALLBACK_MODELS`** — через запятую, стартово `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,openrouter/free` (роутер сам выбирает доступную бесплатную модель).
+4. Адаптер отключает reasoning (`reasoning: {"enabled": false}`), поэтому модели с обязательным reasoning не выбирайте. Бесплатные модели могут быть временно заняты (`429`) — тогда срабатывает резервная модель OpenRouter, затем `DisabledProvider`; лимиты free-моделей — 20 RPM / 50 RPD без кредитов (1000 RPD при ≥ $10), проверяйте в консоли OpenRouter.
+5. Groq-адаптер сохранён опционально: чтобы вернуть его в цепочку, добавьте `groq` в `AI_PROVIDER_CHAIN` и задайте `GROQ_API_KEY`/`GROQ_MODEL` (`openai/gpt-oss-20b`); при смене состава цепочки увеличьте `AI_PROVIDER_CHAIN_VERSION`.
 
 ## 8. Переменные окружения Render: что вставить и откуда
 
@@ -168,15 +170,19 @@ openssl rand -hex 32
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `2` / `1` (маленький пул под Neon) | Нет |
 | `INTERNAL_TICK_SECRET` | Сгенерированная строка (раздел 3.3) | Да |
 | `AI_ENABLED` | `true` | Да |
-| `AI_PROVIDER_CHAIN` | `gemini,cloudflare,groq` | Да |
-| `AI_PROVIDER_CHAIN_VERSION` | `v1` (увеличивать при смене состава провайдеров) | Да |
+| `AI_PROVIDER_CHAIN` | `gemini,cloudflare,openrouter` | Да |
+| `AI_PROVIDER_CHAIN_VERSION` | `v2` (увеличивать при смене состава провайдеров) | Да |
 | `GEMINI_API_KEY` | Ключ из AI Studio (раздел 7.1) | Да |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` (или доступная flash-модель) | Да |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.1-flash-lite-preview` (резервные модели Gemini через запятую) | Нет |
 | `CLOUDFLARE_ACCOUNT_ID` | Account ID Cloudflare (раздел 7.2) | Если подключён резерв |
 | `CLOUDFLARE_API_TOKEN` | Токен Workers AI (раздел 7.2) | Если подключён резерв |
 | `CLOUDFLARE_MODEL` | Модель Workers AI, выбранная на spike | Если подключён резерв |
-| `GROQ_API_KEY` | Ключ Groq (раздел 7.3) | Если подключён резерв |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` или доступная модель | Если подключён резерв |
+| `OPENROUTER_API_KEY` | Ключ OpenRouter (раздел 7.3) | Если подключён резерв |
+| `OPENROUTER_MODEL` | `nvidia/nemotron-3.5-super-vl:free` | Если подключён OpenRouter |
+| `OPENROUTER_FALLBACK_MODELS` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,openrouter/free` | Нет |
+| `GROQ_API_KEY` | Ключ Groq (опционально; не в цепочке по умолчанию) | Нет |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` или доступная модель | Нет |
 | `AI_DAILY_REQUEST_LIMIT` / `AI_RPM_LIMIT` / `AI_TOTAL_TIMEOUT_MS` | Собственный бюджет с запасом, например `60` / `8` / `7000` | Нет |
 | `AI_CUSTOMER_DAILY_LIMIT` / `AI_CUSTOMER_COOLDOWN_SECONDS` / `AI_ALERT_WINDOW_SECONDS` | Антиспам клиента (`20` / `3`) и окно дедупликации уведомления о сбое AI (`900`) | Нет |
 | `TIMEZONE` / `CURRENCY` | `Africa/Cairo` / `EGP` | Да |
@@ -206,7 +212,7 @@ openssl rand -hex 32
 4. Сгенерировать `TELEGRAM_WEBHOOK_SECRET` и `INTERNAL_TICK_SECRET` (раздел 3.3).
 5. Создать проект Neon, скопировать pooled и direct URL (раздел 6).
 6. Создать аккаунт Render, Web Service (Docker, Free, Frankfurt, health check `/healthz`) (раздел 5).
-7. Получить ключ Gemini и минимум один резерв — Cloudflare Workers AI или Groq (раздел 7).
+7. Получить ключ Gemini и минимум один резерв — OpenRouter (раздел 7.3) или Cloudflare Workers AI (раздел 7.2); Groq опционален.
 8. Заполнить Environment в Render по таблице раздела 8 (или отдать значения в менеджер паролей тому, кто деплоит).
 9. После деплоя выполнить миграции и `scripts/set_webhook.py`, проверить `/healthz` и `getWebhookInfo`.
 10. Владелец запускает бота, добавляет администраторов и заполняет бизнес-данные из раздела 9.

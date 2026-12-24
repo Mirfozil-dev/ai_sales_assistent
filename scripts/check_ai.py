@@ -35,7 +35,14 @@ async def _run() -> int:
             )
             return 1
         models = ", ".join(
-            f"{provider.name}={getattr(provider, 'model', '?')}"
+            f"{provider.name}="
+            + " > ".join(
+                str(name)
+                for name in (
+                    getattr(provider, "models", None)
+                    or (getattr(provider, "model", "?"),)
+                )
+            )
             for provider in chain.providers
         )
         print(f"Модели: {models}")

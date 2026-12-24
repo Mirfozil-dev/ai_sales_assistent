@@ -81,6 +81,7 @@ class AiUsageGuard:
         self._models = {
             "gemini": settings.gemini_model,
             "cloudflare": settings.cloudflare_model,
+            "openrouter": settings.openrouter_model,
             "groq": settings.groq_model,
         }
 

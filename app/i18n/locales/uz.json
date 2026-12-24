@@ -127,6 +127,7 @@
   "ai.consent.buttons_only": "Faqat tugmalar",
   "ai.provider.gemini": "Google Gemini",
   "ai.provider.cloudflare": "Cloudflare Workers AI",
+  "ai.provider.openrouter": "OpenRouter",
   "ai.provider.groq": "Groq",
   "ai.consent.granted": "Rozilik qabul qilindi. Endi savollarni matn bilan yozishingiz mumkin.",
   "ai.consent.needs_resend": "Rozilik qabul qilindi. Iltimos, savolingizni qayta yozing.",

@@ -1,9 +1,14 @@
-"""OpenAI-совместимые AI-провайдеры (Cloudflare Workers AI, Groq).
+"""OpenAI-совместимые AI-провайдеры (OpenRouter, Cloudflare Workers AI, Groq).
 
 Провайдеры только отправляют очищенный текст и публичные подсказки (SKU,
 названия, упаковка без цен) через Chat Completions с JSON-режимом и возвращают
 провалидированную Pydantic-модель. Все цены, наличие, даты, лимиты и переходы
 статусов проверяет backend/домен.
+
+У провайдера может быть список моделей: основная и резервные
+(``fallback_models``). При ошибке, таймауте или пустом ответе одной модели
+вызывается следующая; структурно невалидная схема ответа назад не
+переспрашивается (``AIResponseInvalidError``).
 
 Ключ передаётся только в заголовке ``Authorization: Bearer`` и никогда не
 попадает в сообщения исключений и логи.
@@ -25,6 +30,7 @@ from app.ai.base import (
     ExtractionResult,
     FaqMatchResult,
     FaqSnippet,
+    normalize_model_names,
 )
 from app.ai.json_utils import parse_json_object
 from app.ai.prompts import EXTRACT_SYSTEM_PROMPT, FAQ_SYSTEM_PROMPT
@@ -53,28 +59,38 @@ class OpenAICompatibleProvider:
         self,
         *,
         model: str,
+        fallback_models: Sequence[str] = (),
         headers: dict[str, str],
         http_client: httpx.AsyncClient | None = None,
         timeout: float = 10.0,
         max_output_tokens: int = 1024,
         retries: int = 1,
         retry_delay: float = 0.25,
+        extra_body: dict[str, Any] | None = None,
     ) -> None:
-        cleaned_model = model.strip()
-        if not cleaned_model:
+        models = normalize_model_names(model, fallback_models)
+        if not models:
             raise ValueError(f"{self.name}: модель не задана")
-        self._model = cleaned_model
+        self._models = models
+        self._active_model = models[0]
         self._headers = {"Content-Type": "application/json", **headers}
         self._owns_http = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=timeout)
         self._max_output_tokens = max_output_tokens
         self._retries = max(0, retries)
         self._retry_delay = max(0.0, retry_delay)
+        self._extra_body = dict(extra_body or {})
         self._last_usage: tuple[int | None, int | None] = (None, None)
 
     @property
     def model(self) -> str:
-        return self._model
+        """Модель последней попытки (основная до первого вызова)."""
+        return self._active_model
+
+    @property
+    def models(self) -> tuple[str, ...]:
+        """Все модели провайдера в порядке fallback."""
+        return self._models
 
     @property
     def last_usage(self) -> tuple[int | None, int | None]:
@@ -117,8 +133,29 @@ class OpenAICompatibleProvider:
         self, system_prompt: str, payload: dict[str, Any]
     ) -> dict[str, Any] | None:
         self._last_usage = (None, None)
+        last_error: OpenAICompatibleError | None = None
+        for model in self._models:
+            self._active_model = model
+            try:
+                data = await self._chat_json_for_model(model, system_prompt, payload)
+            except OpenAICompatibleError as exc:
+                # Ошибка/таймаут/429 текущей модели: пробуем резервную модель
+                # того же провайдера (это не повтор одного и того же запроса).
+                last_error = exc
+                continue
+            if data is not None:
+                return data
+        if last_error is not None:
+            raise last_error
+        return None
+
+    async def _chat_json_for_model(
+        self, model: str, system_prompt: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        self._last_usage = (None, None)
         body = {
-            "model": self._model,
+            **self._extra_body,
+            "model": model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {

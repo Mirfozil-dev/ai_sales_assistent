@@ -17,7 +17,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_PREFIX = "replace-with-"
-ALLOWED_AI_PROVIDERS = frozenset({"gemini", "cloudflare", "groq"})
+ALLOWED_AI_PROVIDERS = frozenset({"gemini", "cloudflare", "openrouter", "groq"})
 SECRET_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 TELEGRAM_TOKEN_PATTERN = re.compile(r"^(\d+):[A-Za-z0-9_-]+$")
 MIN_PRODUCTION_SECRET_LENGTH = 32
@@ -97,14 +97,22 @@ class Settings(BaseSettings):
 
     # ---------- AI ----------
     ai_enabled: bool = True
-    ai_provider_chain: str = "gemini,cloudflare,groq"
-    ai_provider_chain_version: str = "v1"
+    ai_provider_chain: str = "gemini,cloudflare,openrouter"
+    ai_provider_chain_version: str = "v2"
     ai_policy_version: str = "v1"
     gemini_api_key: str = f"{PLACEHOLDER_PREFIX}gemini-api-key"
     gemini_model: str = "gemini-3.5-flash-lite"
+    # Резервные модели Gemini через запятую: пробуются по порядку, если
+    # основная модель вернула ошибку/пустой ответ (но не невалидную схему).
+    gemini_fallback_models: str = "gemini-3.1-flash-lite-preview"
     cloudflare_account_id: str = f"{PLACEHOLDER_PREFIX}cloudflare-account-id"
     cloudflare_api_token: str = f"{PLACEHOLDER_PREFIX}cloudflare-api-token"
     cloudflare_model: str = f"{PLACEHOLDER_PREFIX}cloudflare-model"
+    openrouter_api_key: str = f"{PLACEHOLDER_PREFIX}openrouter-api-key"
+    openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    openrouter_fallback_models: str = (
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,openrouter/free"
+    )
     groq_api_key: str = f"{PLACEHOLDER_PREFIX}groq-api-key"
     groq_model: str = "openai/gpt-oss-20b"
     ai_daily_request_limit: int = 60
@@ -162,6 +170,16 @@ class Settings(BaseSettings):
             raise ValueError(f"AI_PROVIDER_CHAIN: неизвестные провайдеры: {', '.join(unknown)}")
         return ",".join(providers)
 
+    @field_validator("gemini_fallback_models", "openrouter_fallback_models")
+    @classmethod
+    def _validate_fallback_models(cls, value: str) -> str:
+        models: list[str] = []
+        for item in value.split(","):
+            name = item.strip()
+            if name and name not in models:
+                models.append(name)
+        return ",".join(models)
+
     @field_validator(
         "ai_daily_request_limit",
         "ai_rpm_limit",
@@ -213,17 +231,39 @@ class Settings(BaseSettings):
         match = TELEGRAM_TOKEN_PATTERN.match(self.telegram_bot_token.strip())
         return int(match.group(1)) if match else None
 
+    @property
+    def gemini_fallback_model_list(self) -> tuple[str, ...]:
+        return tuple(
+            item for item in self.gemini_fallback_models.split(",") if item
+        )
+
+    @property
+    def openrouter_fallback_model_list(self) -> tuple[str, ...]:
+        return tuple(
+            item for item in self.openrouter_fallback_models.split(",") if item
+        )
+
     def configured_ai_providers(self) -> tuple[str, ...]:
         """Провайдеры из цепочки, у которых заполнены ключи (не заглушки)."""
         configured: list[str] = []
         for provider in self.ai_providers:
-            if provider == "gemini" and not is_placeholder(self.gemini_api_key):
+            if (
+                provider == "gemini"
+                and not is_placeholder(self.gemini_api_key)
+                and not is_placeholder(self.gemini_model)
+            ):
                 configured.append(provider)
             elif (
                 provider == "cloudflare"
                 and not is_placeholder(self.cloudflare_account_id)
                 and not is_placeholder(self.cloudflare_api_token)
                 and not is_placeholder(self.cloudflare_model)
+            ):
+                configured.append(provider)
+            elif (
+                provider == "openrouter"
+                and not is_placeholder(self.openrouter_api_key)
+                and not is_placeholder(self.openrouter_model)
             ):
                 configured.append(provider)
             elif provider == "groq" and not is_placeholder(self.groq_api_key):
@@ -241,6 +281,7 @@ class Settings(BaseSettings):
             "cloudflare_account_id",
             "cloudflare_api_token",
             "cloudflare_model",
+            "openrouter_api_key",
             "groq_api_key",
         )
         names = [name for name in fields if is_placeholder(getattr(self, name))]

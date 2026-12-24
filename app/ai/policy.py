@@ -20,6 +20,7 @@ AI_ALLOWED_INTENTS: tuple[str, ...] = (
 PROVIDER_LABEL_KEYS: dict[str, str] = {
     "gemini": "ai.provider.gemini",
     "cloudflare": "ai.provider.cloudflare",
+    "openrouter": "ai.provider.openrouter",
     "groq": "ai.provider.groq",
 }
 

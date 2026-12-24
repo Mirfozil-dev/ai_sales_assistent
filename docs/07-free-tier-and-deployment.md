@@ -124,11 +124,12 @@ Leapcell Hobby — бесплатный serverless-хостинг, но он н�
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Маленький пул под Neon (например, 2–3 и 0–1) |
 | `INTERNAL_TICK_SECRET` | Защита `/internal/tick`; секрет |
 | `AI_ENABLED` | `true` в целевом режиме; `false` — только аварийное отключение |
-| `AI_PROVIDER_CHAIN` | `gemini,cloudflare,groq` |
-| `AI_PROVIDER_CHAIN_VERSION` | Версия состава провайдеров; входит в согласие клиента |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Ключ проекта без биллинга и выбранная модель (стартовый кандидат — Gemini 3.5 Flash Lite, проверить в spike) |
+| `AI_PROVIDER_CHAIN` | `gemini,cloudflare,openrouter` |
+| `AI_PROVIDER_CHAIN_VERSION` | Версия состава провайдеров; входит в согласие клиента (сейчас `v2`) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS` | Ключ проекта без биллинга, основная модель (Gemini 3.5 Flash Lite) и резервные модели Gemini через запятую (`gemini-3.1-flash-lite-preview`) |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL` | Резервный провайдер; токен — секрет; модель без paid-only |
-| `GROQ_API_KEY`, `GROQ_MODEL` | Второй резерв; ключ — секрет |
+| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `OPENROUTER_FALLBACK_MODELS` | Резерв вместо Groq: ключ — секрет; бесплатные модели (`:free`) и резервные модели через запятую (по умолчанию `nvidia/nemotron-3.5-super-vl:free` → `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,openrouter/free`); reasoning отключается адаптером |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Опциональный провайдер (не в цепочке по умолчанию); ключ — секрет |
 | `AI_DAILY_REQUEST_LIMIT`, `AI_RPM_LIMIT`, `AI_TOTAL_TIMEOUT_MS` | Собственный бюджет и общий таймаут цепочки |
 | `AI_CUSTOMER_DAILY_LIMIT`, `AI_CUSTOMER_COOLDOWN_SECONDS`, `AI_ALERT_WINDOW_SECONDS` | Per-customer лимит/пауза и окно дедупликации уведомления о сбое AI |
 | `TIMEZONE`, `CURRENCY` | `Africa/Cairo`, `EGP` (проверяются при старте) |

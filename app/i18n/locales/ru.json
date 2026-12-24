@@ -127,6 +127,7 @@
   "ai.consent.buttons_only": "Только кнопки",
   "ai.provider.gemini": "Google Gemini",
   "ai.provider.cloudflare": "Cloudflare Workers AI",
+  "ai.provider.openrouter": "OpenRouter",
   "ai.provider.groq": "Groq",
   "ai.consent.granted": "Согласие получено. Теперь можно писать вопросы текстом.",
   "ai.consent.needs_resend": "Согласие принято. Повторите, пожалуйста, ваш вопрос.",

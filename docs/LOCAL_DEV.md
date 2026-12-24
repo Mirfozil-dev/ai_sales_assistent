@@ -64,7 +64,7 @@ tail -f .run/polling.log      # смотреть лог
 | `test` | `ruff check app tests scripts alembic` + unit-тесты. |
 | `test --integration` | Плюс интеграционные тесты с PostgreSQL. **Внимание:** они очищают таблицы локальной БД (`TRUNCATE ... CASCADE`). |
 | `doctor` | Проверяет `.venv`, `.env`, токен, доступность PostgreSQL, ревизию миграций, `getMe`, наличие webhook и настроенных AI-провайдеров. Секреты не печатает. |
-| `ai-check` | Делает один тестовый запрос к Gemini (`extract` и `match_faq`) и печатает результат. Ключ не выводится. |
+| `ai-check` | Делает один тестовый запрос через AI-цепочку (`extract` и `match_faq`) и печатает активных провайдеров, модели (включая резервные) и результат. Ключи не выводятся. |
 | `help` | Справка по командам. |
 
 Скрипт всегда направляет приложение и миграции на **локальную** БД:
@@ -106,10 +106,16 @@ DATABASE_URL=postgresql+asyncpg://samsa:samsa@localhost:5432/samsa
   свободный текст отвечает «AI временно недоступен» и предлагает кнопки. Чтобы локально
   проверить Gemini, впишите `GEMINI_API_KEY` (и при необходимости
   `GEMINI_MODEL=gemini-3.5-flash-lite`) в `.env`; тогда свободный текст пойдёт в Gemini,
-  а `./scripts/local.sh ai-check` сделает один тестовый запрос. Для резерва можно также
-  заполнить `CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_MODEL` или
-  `GROQ_API_KEY`/`GROQ_MODEL` — цепочка идёт в порядке `AI_PROVIDER_CHAIN` и переключается
-  на следующего провайдера при ошибке; `ai-check` покажет активных провайдеров и модели.
+  а `./scripts/local.sh ai-check` сделает один тестовый запрос. Резервные модели Gemini
+  задаются через запятую в `GEMINI_FALLBACK_MODELS` (по умолчанию
+  `gemini-3.1-flash-lite-preview`). Временно вместо Groq резервом работает OpenRouter:
+  заполните `OPENROUTER_API_KEY` (модели — `OPENROUTER_MODEL` и
+  `OPENROUTER_FALLBACK_MODELS`, по умолчанию бесплатные `:free`-модели; адаптер отключает
+  reasoning). Также можно заполнить `CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`/
+  `CLOUDFLARE_MODEL`; Groq (`GROQ_API_KEY`/`GROQ_MODEL`) остаётся опциональным, если
+  добавить `groq` в `AI_PROVIDER_CHAIN`. Цепочка идёт в порядке `AI_PROVIDER_CHAIN`;
+  при сбое модели/провайдера она переключается на следующую модель или провайдера;
+  `ai-check` покажет активных провайдеров и модели.
 - После выбора языка бот пишет приветствие и показывает постоянное меню кнопок у поля
   ввода (reply-клавиатура): «Заказать», «Меню», «Мои заказы», «Язык», «Помощь», «О нас».
   При подключённом AI в приветствии есть подсказка, что можно нажать кнопку или написать

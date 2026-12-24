@@ -109,14 +109,48 @@ def test_production_requires_at_least_one_configured_ai_provider() -> None:
 def test_configured_ai_providers_uses_chain_order() -> None:
     settings = Settings(
         _env_file=None,
-        ai_provider_chain="gemini,cloudflare,groq",
+        ai_provider_chain="gemini,cloudflare,openrouter,groq",
         gemini_api_key="replace-with-gemini-api-key",
         cloudflare_account_id="acc",
         cloudflare_api_token="token",
         cloudflare_model="model",
+        openrouter_api_key="sk-or-real",
+        openrouter_model="nvidia/nemotron-3.5-super-vl:free",
         groq_api_key="real-groq",
     )
-    assert settings.configured_ai_providers() == ("cloudflare", "groq")
+    assert settings.configured_ai_providers() == ("cloudflare", "openrouter", "groq")
+
+
+def test_default_chain_includes_openrouter_and_fallback_models_are_normalized() -> None:
+    placeholder_keys = {
+        "gemini_api_key": "replace-with-gemini-api-key",
+        "cloudflare_account_id": "replace-with-cloudflare-account-id",
+        "cloudflare_api_token": "replace-with-cloudflare-api-token",
+        "cloudflare_model": "replace-with-cloudflare-model",
+        "openrouter_api_key": "replace-with-openrouter-api-key",
+        "groq_api_key": "replace-with-groq-api-key",
+    }
+    settings = Settings(_env_file=None, **placeholder_keys)
+    assert settings.ai_providers == ("gemini", "cloudflare", "openrouter")
+    assert settings.ai_provider_chain_version == "v2"
+    assert "openrouter_api_key" in settings.placeholder_fields()
+    assert settings.configured_ai_providers() == ()
+
+    custom = Settings(
+        _env_file=None,
+        gemini_fallback_models=" model-a , model-b , model-a ,, ",
+        openrouter_fallback_models=" vendor/x:free , vendor/y:free ",
+    )
+    assert custom.gemini_fallback_model_list == ("model-a", "model-b")
+    assert custom.openrouter_fallback_model_list == ("vendor/x:free", "vendor/y:free")
+
+    only_openrouter = Settings(
+        _env_file=None,
+        gemini_api_key="replace-with-gemini-api-key",
+        openrouter_api_key="sk-or-real",
+        openrouter_model="replace-with-openrouter-model",
+    )
+    assert only_openrouter.configured_ai_providers() == ()
 
 
 def test_telegram_bot_id_from_token() -> None:

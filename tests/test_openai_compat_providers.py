@@ -18,6 +18,7 @@ from app.ai.cloudflare import CloudflareProvider
 from app.ai.factory import build_ai_chain
 from app.ai.groq import GroqProvider
 from app.ai.openai_compat import OpenAICompatibleError
+from app.ai.openrouter import OpenRouterProvider
 from app.config import Settings
 
 CF_ACCOUNT = "acc-123"
@@ -25,8 +26,12 @@ CF_TOKEN = "cf-secret-token"
 CF_MODEL = "@cf/meta/llama-3.1-8b-instruct"
 GROQ_KEY = "gsk-secret-key"
 GROQ_MODEL = "openai/gpt-oss-20b"
+OPENROUTER_KEY = "sk-or-v1-test-key"
+OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+OPENROUTER_FALLBACK_MODEL = "openrouter/free"
 GEMINI_KEY = "AIz-test-gemini-key"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite-preview"
 
 HINT = CatalogHint(product_id="beef", sku="samosa_beef", name="Beef samosa", pack_size=4)
 SNIPPET = FaqSnippet(
@@ -144,6 +149,134 @@ async def test_groq_provider_request_faq_and_usage() -> None:
     user_payload = json.loads(body["messages"][1]["content"])
     assert user_payload["question"] == "Можно оплатить картой?"
     assert user_payload["faq"][0]["knowledge_entry_id"] == "faq-payment"
+
+
+async def test_openrouter_provider_sends_bearer_and_disables_reasoning() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["headers"] = dict(request.headers)
+        seen["body"] = json.loads(request.content)
+        return _chat_response(
+            EXTRACTION_JSON, usage={"prompt_tokens": 18, "completion_tokens": 9}
+        )
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenRouterProvider(
+        OPENROUTER_KEY,
+        OPENROUTER_MODEL,
+        fallback_models=[OPENROUTER_FALLBACK_MODEL],
+        http_client=http,
+        retry_delay=0.0,
+    )
+    try:
+        result = await provider.extract(
+            "Две упаковки говядины", "ru", ["cart_add", "other"], [HINT]
+        )
+        usage = provider.last_usage
+        assert provider.model == OPENROUTER_MODEL
+        assert provider.models == (OPENROUTER_MODEL, OPENROUTER_FALLBACK_MODEL)
+    finally:
+        await provider.close()
+        await http.aclose()
+
+    assert result == ExtractionResult.model_validate(EXTRACTION_JSON)
+    assert usage == (18, 9)
+    assert seen["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert seen["headers"]["authorization"] == f"Bearer {OPENROUTER_KEY}"
+    assert seen["headers"]["x-title"] == "Samsa AI Sales Assistant"
+    body = seen["body"]
+    assert body["model"] == OPENROUTER_MODEL
+    assert body["reasoning"] == {"enabled": False}
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["temperature"] == 0.0
+    assert OPENROUTER_KEY not in json.dumps(body)
+    assert json.loads(body["messages"][1]["content"])["text"] == "Две упаковки говядины"
+
+
+async def test_openrouter_falls_back_to_next_model_on_error_and_empty() -> None:
+    models_seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        models_seen.append(body["model"])
+        if body["model"] == OPENROUTER_MODEL:
+            return httpx.Response(
+                429, json={"error": {"code": 429, "message": "upstream rate limit"}}
+            )
+        return _chat_response(
+            FAQ_JSON, usage={"prompt_tokens": 11, "completion_tokens": 4}
+        )
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenRouterProvider(
+        OPENROUTER_KEY,
+        OPENROUTER_MODEL,
+        fallback_models=[OPENROUTER_FALLBACK_MODEL],
+        http_client=http,
+        retry_delay=0.0,
+    )
+    try:
+        result = await provider.match_faq("Можно оплатить картой?", "ru", [SNIPPET])
+        assert provider.model == OPENROUTER_FALLBACK_MODEL
+        assert provider.last_usage == (11, 4)
+    finally:
+        await provider.close()
+        await http.aclose()
+    assert result == FaqMatchResult(knowledge_entry_id="faq-payment", confidence=0.8)
+    # 429 не ретраится: сразу резервная модель.
+    assert models_seen == [OPENROUTER_MODEL, OPENROUTER_FALLBACK_MODEL]
+
+    empty_models: list[str] = []
+
+    def empty_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        empty_models.append(body["model"])
+        if body["model"] == OPENROUTER_MODEL:
+            return _chat_response("")
+        return _chat_response(EXTRACTION_JSON)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(empty_handler))
+    provider = OpenRouterProvider(
+        OPENROUTER_KEY,
+        OPENROUTER_MODEL,
+        fallback_models=[OPENROUTER_FALLBACK_MODEL],
+        http_client=http,
+        retry_delay=0.0,
+    )
+    try:
+        result = await provider.extract("x", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+        await http.aclose()
+    assert result == ExtractionResult.model_validate(EXTRACTION_JSON)
+    assert empty_models == [OPENROUTER_MODEL, OPENROUTER_FALLBACK_MODEL]
+
+
+async def test_openai_compatible_model_fallback_does_not_bypass_invalid_schema() -> None:
+    models_seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        models_seen.append(body["model"])
+        return _chat_response({**EXTRACTION_JSON, "price": "110 EGP"})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenRouterProvider(
+        OPENROUTER_KEY,
+        OPENROUTER_MODEL,
+        fallback_models=[OPENROUTER_FALLBACK_MODEL],
+        http_client=http,
+        retry_delay=0.0,
+    )
+    try:
+        with pytest.raises(AIResponseInvalidError):
+            await provider.extract("x", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+        await http.aclose()
+    assert models_seen == [OPENROUTER_MODEL]
 
 
 async def test_provider_accepts_content_parts_and_code_fence() -> None:
@@ -319,18 +452,26 @@ def test_providers_reject_empty_credentials_or_model() -> None:
         GroqProvider(" ", GROQ_MODEL)
     with pytest.raises(ValueError):
         GroqProvider(GROQ_KEY, " ")
+    with pytest.raises(ValueError):
+        OpenRouterProvider(" ", OPENROUTER_MODEL)
+    with pytest.raises(ValueError):
+        OpenRouterProvider(OPENROUTER_KEY, " ")
 
 
 def _settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "_env_file": None,
         "ai_enabled": True,
-        "ai_provider_chain": "gemini,cloudflare,groq",
+        "ai_provider_chain": "gemini,cloudflare,openrouter,groq",
         "gemini_api_key": GEMINI_KEY,
         "gemini_model": GEMINI_MODEL,
+        "gemini_fallback_models": "",
         "cloudflare_account_id": CF_ACCOUNT,
         "cloudflare_api_token": CF_TOKEN,
         "cloudflare_model": CF_MODEL,
+        "openrouter_api_key": OPENROUTER_KEY,
+        "openrouter_model": OPENROUTER_MODEL,
+        "openrouter_fallback_models": OPENROUTER_FALLBACK_MODEL,
         "groq_api_key": GROQ_KEY,
         "groq_model": GROQ_MODEL,
     }
@@ -340,18 +481,54 @@ def _settings(**overrides: Any) -> Settings:
 
 def test_factory_builds_all_providers_in_chain_order() -> None:
     chain = build_ai_chain(_settings())
-    assert chain.active_provider_names == ("gemini", "cloudflare", "groq")
-    assert chain.providers[0].name == "gemini"
-    assert chain.providers[1].name == "cloudflare"
-    assert chain.providers[2].name == "groq"
+    assert chain.active_provider_names == ("gemini", "cloudflare", "openrouter", "groq")
+    assert [provider.name for provider in chain.providers] == [
+        "gemini",
+        "cloudflare",
+        "openrouter",
+        "groq",
+    ]
+    openrouter = chain.providers[2]
+    assert getattr(openrouter, "models", None) == (
+        OPENROUTER_MODEL,
+        OPENROUTER_FALLBACK_MODEL,
+    )
+    with_gemini_fallbacks = build_ai_chain(
+        _settings(gemini_fallback_models=GEMINI_FALLBACK_MODEL)
+    )
+    assert getattr(with_gemini_fallbacks.providers[0], "models", None) == (
+        GEMINI_MODEL,
+        GEMINI_FALLBACK_MODEL,
+    )
 
-    # Неполные данные Cloudflare или Groq — провайдер пропускается.
+    # Неполные данные Cloudflare, OpenRouter или Groq — провайдер пропускается.
     partial_cf = build_ai_chain(_settings(cloudflare_model="replace-with-cloudflare-model"))
-    assert partial_cf.active_provider_names == ("gemini", "groq")
+    assert partial_cf.active_provider_names == ("gemini", "openrouter", "groq")
+    no_openrouter = build_ai_chain(
+        _settings(openrouter_api_key="replace-with-openrouter-api-key")
+    )
+    assert no_openrouter.active_provider_names == ("gemini", "cloudflare", "groq")
     no_groq = build_ai_chain(_settings(groq_api_key="replace-with-groq-api-key"))
-    assert no_groq.active_provider_names == ("gemini", "cloudflare")
+    assert no_groq.active_provider_names == ("gemini", "cloudflare", "openrouter")
     reordered = build_ai_chain(_settings(ai_provider_chain="groq,cloudflare"))
     assert reordered.active_provider_names == ("groq", "cloudflare")
+
+
+def _gemini_response(payload: Any) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": payload}],
+                    },
+                    "finishReason": "STOP",
+                }
+            ]
+        },
+    )
 
 
 async def test_factory_falls_back_from_gemini_to_cloudflare_and_groq() -> None:
@@ -367,7 +544,9 @@ async def test_factory_falls_back_from_gemini_to_cloudflare_and_groq() -> None:
         return _chat_response(EXTRACTION_JSON)
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    chain = build_ai_chain(_settings(), http_client=http)
+    chain = build_ai_chain(
+        _settings(ai_provider_chain="gemini,cloudflare,groq"), http_client=http
+    )
     try:
         result = await chain.extract("Две упаковки", "ru", ["cart_add"], [HINT])
     finally:
@@ -383,6 +562,74 @@ async def test_factory_falls_back_from_gemini_to_cloudflare_and_groq() -> None:
         "api.cloudflare.com",
         "api.groq.com",
     ]
+
+
+async def test_factory_falls_back_from_gemini_to_next_gemini_model() -> None:
+    urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if GEMINI_MODEL in str(request.url):
+            return httpx.Response(503, json={"error": {"code": 503, "message": "busy"}})
+        return _gemini_response(json.dumps(EXTRACTION_JSON))
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    chain = build_ai_chain(
+        _settings(
+            ai_provider_chain="gemini",
+            gemini_fallback_models=GEMINI_FALLBACK_MODEL,
+        ),
+        http_client=http,
+    )
+    try:
+        result = await chain.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+    finally:
+        await chain.aclose()
+        await http.aclose()
+    assert result is not None and result.product_id == "beef"
+    # Основная модель: 503 + один повтор; затем резервная модель Gemini: успех.
+    assert len(urls) == 3
+    assert GEMINI_MODEL in urls[0] and GEMINI_MODEL in urls[1]
+    assert GEMINI_FALLBACK_MODEL in urls[2]
+
+
+async def test_factory_falls_back_to_openrouter_and_its_next_model() -> None:
+    hosts: list[str] = []
+    openrouter_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        hosts.append(host)
+        if host == "generativelanguage.googleapis.com":
+            return httpx.Response(503, json={"error": {"code": 503, "message": "busy"}})
+        body = json.loads(request.content)
+        openrouter_models.append(body["model"])
+        if body["model"] == OPENROUTER_MODEL:
+            return httpx.Response(
+                429, json={"error": {"code": 429, "message": "upstream limit"}}
+            )
+        return _chat_response(EXTRACTION_JSON)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    chain = build_ai_chain(
+        _settings(ai_provider_chain="gemini,openrouter"), http_client=http
+    )
+    try:
+        result = await chain.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+    finally:
+        await chain.aclose()
+        await http.aclose()
+    assert result is not None
+    assert result.product_id == "beef"
+    # Gemini: 503 + повтор 5xx; OpenRouter: 429 основной модели без повтора,
+    # затем успех резервной модели OpenRouter.
+    assert hosts == [
+        "generativelanguage.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "openrouter.ai",
+        "openrouter.ai",
+    ]
+    assert openrouter_models == [OPENROUTER_MODEL, OPENROUTER_FALLBACK_MODEL]
 
 
 async def test_factory_falls_back_to_cloudflare_when_gemini_fails() -> None:

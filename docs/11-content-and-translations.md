@@ -186,6 +186,7 @@
 | `ai.consent.buttons_only` | Faqat tugmalar | Только кнопки | Buttons only | الأزرار فقط |
 | `ai.provider.gemini` | Google Gemini | Google Gemini | Google Gemini | Google Gemini |
 | `ai.provider.cloudflare` | Cloudflare Workers AI | Cloudflare Workers AI | Cloudflare Workers AI | Cloudflare Workers AI |
+| `ai.provider.openrouter` | OpenRouter | OpenRouter | OpenRouter | OpenRouter |
 | `ai.provider.groq` | Groq | Groq | Groq | Groq |
 | `ai.consent.granted` | Rozilik qabul qilindi. Endi savollarni matn bilan yozishingiz mumkin. | Согласие получено. Теперь можно писать вопросы текстом. | Consent received. You can now ask questions by text. | تم استلام الموافقة. يمكنك الآن كتابة أسئلتك نصيًا. |
 | `ai.consent.needs_resend` | Rozilik qabul qilindi. Iltimos, savolingizni qayta yozing. | Согласие принято. Повторите, пожалуйста, ваш вопрос. | Consent accepted. Please send your question again. | تم قبول الموافقة. يرجى إرسال سؤالك مرة أخرى. |

@@ -127,6 +127,7 @@
   "ai.consent.buttons_only": "الأزرار فقط",
   "ai.provider.gemini": "Google Gemini",
   "ai.provider.cloudflare": "Cloudflare Workers AI",
+  "ai.provider.openrouter": "OpenRouter",
   "ai.provider.groq": "Groq",
   "ai.consent.granted": "تم استلام الموافقة. يمكنك الآن كتابة أسئلتك نصيًا.",
   "ai.consent.needs_resend": "تم قبول الموافقة. يرجى إرسال سؤالك مرة أخرى.",

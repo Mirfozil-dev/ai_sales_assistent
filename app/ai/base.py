@@ -81,6 +81,18 @@ class AIProvider(Protocol):
     ) -> FaqMatchResult | None: ...
 
 
+def normalize_model_names(
+    primary: str, fallbacks: Sequence[str] = ()
+) -> tuple[str, ...]:
+    """Список моделей провайдера: основная, затем резервные без дублей."""
+    names: list[str] = []
+    for raw in (primary, *fallbacks):
+        name = raw.strip()
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
 class AIResponseInvalidError(ValueError):
     """Ответ провайдера структурно невалиден (схема/запрещённые поля).
 

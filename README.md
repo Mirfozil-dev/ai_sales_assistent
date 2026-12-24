@@ -73,7 +73,7 @@ cp .env.example .env          # впишите TELEGRAM_BOT_TOKEN из BotFather
 - `BOOTSTRAP_OWNER_TELEGRAM_ID=0`
 - `INTERNAL_TICK_SECRET=replace-with-internal-tick-secret`
 - `DATABASE_URL` / `DATABASE_DIRECT_URL` — локальный PostgreSQL
-- `GEMINI_API_KEY`, `CLOUDFLARE_*`, `GROQ_API_KEY` — `replace-with-...`
+- `GEMINI_API_KEY`, `CLOUDFLARE_*`, `OPENROUTER_API_KEY`, `GROQ_API_KEY` — `replace-with-...`
 
 Локально (`ENVIRONMENT=development`) приложение стартует с заглушками и пишет в лог
 предупреждение `configuration_placeholders_in_use`. В `production`/`staging` старт

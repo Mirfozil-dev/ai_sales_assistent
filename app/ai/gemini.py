@@ -24,6 +24,7 @@ from app.ai.base import (
     ExtractionResult,
     FaqMatchResult,
     FaqSnippet,
+    normalize_model_names,
 )
 from app.ai.json_utils import parse_json_object
 from app.ai.prompts import (
@@ -56,6 +57,7 @@ class GeminiProvider:
         api_key: str,
         model: str,
         *,
+        fallback_models: Sequence[str] = (),
         base_url: str = DEFAULT_GEMINI_API_BASE,
         http_client: httpx.AsyncClient | None = None,
         timeout: float = 10.0,
@@ -64,13 +66,14 @@ class GeminiProvider:
         retry_delay: float = 0.25,
     ) -> None:
         cleaned_key = api_key.strip()
-        cleaned_model = model.strip()
+        models = normalize_model_names(model, fallback_models)
         if not cleaned_key:
             raise ValueError("Gemini API key не задан")
-        if not cleaned_model:
+        if not models:
             raise ValueError("Gemini model не задан")
         self._api_key = cleaned_key
-        self._model = cleaned_model
+        self._models = models
+        self._active_model = models[0]
         self._base_url = base_url.rstrip("/")
         self._owns_http = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=timeout)
@@ -81,7 +84,13 @@ class GeminiProvider:
 
     @property
     def model(self) -> str:
-        return self._model
+        """Модель последней попытки (основная до первого вызова)."""
+        return self._active_model
+
+    @property
+    def models(self) -> tuple[str, ...]:
+        """Все модели провайдера в порядке fallback."""
+        return self._models
 
     @property
     def last_usage(self) -> tuple[int | None, int | None]:
@@ -92,11 +101,33 @@ class GeminiProvider:
         if self._owns_http:
             await self._http.aclose()
 
-    def _url(self) -> str:
-        return f"{self._base_url}/models/{self._model}:generateContent"
+    def _url(self, model: str | None = None) -> str:
+        return f"{self._base_url}/models/{model or self._active_model}:generateContent"
 
     async def _generate_json(
         self, system_prompt: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        self._last_usage = (None, None)
+        last_error: GeminiProviderError | None = None
+        for model in self._models:
+            self._active_model = model
+            try:
+                data = await self._generate_json_for_model(
+                    model, system_prompt, payload
+                )
+            except GeminiProviderError as exc:
+                # Ошибка/таймаут/429 текущей модели: пробуем резервную модель
+                # Gemini (это не повтор того же самого запроса).
+                last_error = exc
+                continue
+            if data is not None:
+                return data
+        if last_error is not None:
+            raise last_error
+        return None
+
+    async def _generate_json_for_model(
+        self, model: str, system_prompt: str, payload: dict[str, Any]
     ) -> dict[str, Any] | None:
         self._last_usage = (None, None)
         body = {
@@ -118,7 +149,7 @@ class GeminiProvider:
         for attempt in range(attempts):
             try:
                 response = await self._http.post(
-                    self._url(),
+                    self._url(model),
                     headers={
                         "x-goog-api-key": self._api_key,
                         "Content-Type": "application/json",
