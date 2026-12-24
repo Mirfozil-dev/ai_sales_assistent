@@ -19,6 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.channels.base import InboundEvent
 from app.channels.telegram.keyboards import (
     ADMIN_ADMINS_LIST,
+    ADMIN_CATALOG_CALLBACK,
+    ADMIN_CATALOG_PREFIX,
+    ADMIN_DELIVERY_CALLBACK,
+    ADMIN_DELIVERY_PREFIX,
     ADMIN_MENU_BACK,
     LANGUAGE_BUTTON_ORDER,
     LANGUAGE_FLAGS,
@@ -27,12 +31,17 @@ from app.channels.telegram.keyboards import (
     TICKETS_LIST_CALLBACK,
     admin_admin_detail_keyboard,
     admin_admins_list_keyboard,
+    admin_catalog_list_keyboard,
+    admin_delivery_keyboard,
     admin_menu_keyboard,
     admin_options_keyboard,
     admin_order_delivery_keyboard,
     admin_orders_list_keyboard,
+    admin_product_keyboard,
+    admin_product_translations_keyboard,
     admin_ticket_keyboard,
     admin_tickets_list_keyboard,
+    admin_translation_fields_keyboard,
 )
 from app.channels.telegram.order_cards import (
     DELIVERY_TARGET_BY_SHORT,
@@ -60,7 +69,9 @@ from app.db.repositories.support import AdminReplySessionRepository
 from app.domain.admins.permissions import Permission, permissions_for
 from app.domain.common.timeutils import utc_now
 from app.domain.conversations.states import FlowState, HandlingMode
+from app.domain.delivery.rules import PricingMode
 from app.domain.ordering.statuses import FulfillmentType, OrderStatus, PaymentStatus
+from app.i18n.formatters import format_money
 from app.i18n.translator import SUPPORTED_LOCALES, Translator
 from app.services.admins import (
     ADMIN_ALREADY_EXISTS,
@@ -79,6 +90,21 @@ from app.services.admins import (
     AdminRecord,
     AdminService,
     validate_display_name,
+)
+from app.services.config_admin import (
+    CONFIG_FORBIDDEN,
+    CONFIG_INVALID_NUMBER,
+    CONFIG_INVALID_PRICE,
+    CONFIG_INVALID_RULE,
+    CONFIG_INVALID_TEXT,
+    CONFIG_NOT_FOUND,
+    CONFIG_TRANSLATIONS_REQUIRED,
+    NUMBER_FIELDS,
+    TRANSLATION_FIELDS,
+    AdminProduct,
+    CatalogAdminService,
+    ConfigAdminError,
+    DeliveryAdminService,
 )
 from app.services.order_admin import (
     ORDER_ALREADY_PAID,
@@ -217,6 +243,50 @@ ORDER_CANCELLABLE: frozenset[OrderStatus] = frozenset(
 )
 DELIVERY_TARGETS: frozenset[str] = frozenset(
     {"nasr_city", "outside_nasr_city", "pickup"}
+)
+CATALOG_EDIT_CODES: dict[str, str] = {
+    "p": "price",
+    "k": "pack_size",
+    "m": "min_qty",
+    "s": "qty_step",
+    "l": "lead_time_days",
+}
+CATALOG_FIELD_PROMPTS: dict[str, str] = {
+    "price": "admin.catalog.prompt_price",
+    "pack_size": "admin.catalog.prompt_pack_size",
+    "min_qty": "admin.catalog.prompt_min_qty",
+    "qty_step": "admin.catalog.prompt_qty_step",
+    "lead_time_days": "admin.catalog.prompt_lead_time",
+}
+CATALOG_FLAG_CODES: dict[str, str] = {
+    "a": "is_active",
+    "s": "same_day_ready_stock",
+}
+TRANSLATION_FIELD_CODES: dict[str, str] = {
+    "n": "name",
+    "s": "short_name",
+    "d": "description",
+    "u": "unit_label",
+}
+CONFIG_ERROR_KEYS: dict[str, str] = {
+    CONFIG_FORBIDDEN: "admin.access_denied",
+    CONFIG_NOT_FOUND: "error.stale_button",
+    CONFIG_INVALID_PRICE: "admin.catalog.invalid_price",
+    CONFIG_INVALID_NUMBER: "admin.catalog.invalid_number",
+    CONFIG_INVALID_RULE: "admin.catalog.invalid_rule",
+    CONFIG_INVALID_TEXT: "admin.catalog.invalid_text",
+    CONFIG_TRANSLATIONS_REQUIRED: "admin.catalog.translations_required",
+}
+DELIVERY_PROMPT_STEPS: dict[str, tuple[str, str]] = {
+    "est": ("delivery_estimate", "admin.delivery.estimate_prompt"),
+    "addr": ("delivery_pickup_address", "admin.delivery.pickup_address_prompt"),
+    "hours": ("delivery_pickup_hours", "admin.delivery.pickup_hours_prompt"),
+}
+CATALOG_TEXT_STEPS: frozenset[str] = frozenset(
+    {"catalog_field", "catalog_translation"}
+)
+DELIVERY_TEXT_STEPS: frozenset[str] = frozenset(
+    {"delivery_estimate", "delivery_pickup_address", "delivery_pickup_hours"}
 )
 
 
@@ -520,6 +590,20 @@ class AdminHandler:
             await self._clear_state_save(session, contact)
             return self._detail_outcome(admin, record)
 
+        if step in CATALOG_TEXT_STEPS:
+            if step == "catalog_field":
+                return await self._catalog_field_text(
+                    session, contact, admin, state, text, request_id=request_id
+                )
+            return await self._catalog_translation_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+
+        if step in DELIVERY_TEXT_STEPS:
+            return await self._delivery_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+
         if step in ORDER_TEXT_STEPS:
             return await self._order_text(
                 session, contact, admin, state, text, request_id=request_id
@@ -578,6 +662,22 @@ class AdminHandler:
                     callback_answer=self._alert(locale, "admin.access_denied")
                 )
             return await self._tickets_callback(
+                session, contact, admin, token, request_id=request_id
+            )
+        if token == ADMIN_CATALOG_CALLBACK or token.startswith(ADMIN_CATALOG_PREFIX):
+            if Permission.CATALOG_MANAGE not in perms:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.access_denied")
+                )
+            return await self._catalog_callback(
+                session, contact, admin, token, request_id=request_id
+            )
+        if token == ADMIN_DELIVERY_CALLBACK or token.startswith(ADMIN_DELIVERY_PREFIX):
+            if Permission.DELIVERY_MANAGE not in perms:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.access_denied")
+                )
+            return await self._delivery_callback(
                 session, contact, admin, token, request_id=request_id
             )
         if token in SECTION_REQUIREMENTS:
@@ -904,6 +1004,695 @@ class AdminHandler:
             )
 
         return HandlerOutcome(callback_answer=self._alert(locale, "error.stale_button"))
+
+    # ---------- Каталог: товары, правила, переводы ----------
+
+    def _config_error_key(self, code: str) -> str:
+        return CONFIG_ERROR_KEYS.get(code, "error.stale_button")
+
+    def _delivery_error_key(self, code: str) -> str:
+        if code == CONFIG_INVALID_PRICE:
+            return "admin.delivery.invalid_fee"
+        if code == CONFIG_INVALID_TEXT:
+            return "admin.delivery.invalid_text"
+        if code == CONFIG_FORBIDDEN:
+            return "admin.access_denied"
+        return "error.stale_button"
+
+    def _product_text(self, locale: str, item: AdminProduct) -> str:
+        product = item.product
+        missing = item.missing_locales
+        translations_value = (
+            self._t.t(locale, "admin.catalog.translations_complete")
+            if not missing
+            else self._t.t(
+                locale,
+                "admin.catalog.translations_missing",
+                locales=", ".join(missing),
+            )
+        )
+        return "\n".join(
+            [
+                self._t.t(
+                    locale,
+                    "admin.catalog.card_title",
+                    name=html.escape(item.name, quote=False),
+                    sku=product.sku,
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.price",
+                    price=format_money(product.price, locale),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.pack_size",
+                    value=str(product.pack_size),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.min_qty",
+                    value=str(product.min_qty),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.qty_step",
+                    value=str(product.qty_step),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.lead_time_days",
+                    value=str(product.lead_time_days),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.same_day_ready_stock",
+                    value=self._t.t(
+                        locale,
+                        "common.yes"
+                        if product.same_day_ready_stock
+                        else "common.no",
+                    ),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.active",
+                    value=self._t.t(
+                        locale,
+                        "admin.catalog.status_active"
+                        if product.is_active
+                        else "admin.catalog.status_inactive",
+                    ),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.catalog.translations",
+                    value=translations_value,
+                ),
+            ]
+        )
+
+    async def _catalog_list_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        *,
+        prefix: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = CatalogAdminService(session, clock=self._clock)
+        try:
+            items = await service.list_products(
+                actor_admin_id=admin.admin_id, locale=locale
+            )
+        except ConfigAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._config_error_key(exc.code))
+            )
+        buttons = [
+            (
+                f"{item.name} — {format_money(item.product.price, locale)} "
+                f"{'✓' if item.product.is_active else '—'}",
+                str(item.product.id),
+            )
+            for item in items
+        ]
+        text = self._t.t(locale, "admin.catalog.list_title")
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        return HandlerOutcome(
+            replies=[
+                Reply(text, admin_catalog_list_keyboard(self._t, locale, buttons))
+            ]
+        )
+
+    async def _product_card_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        product_id: uuid.UUID,
+        *,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = CatalogAdminService(session, clock=self._clock)
+        try:
+            item = await service.get_product(
+                actor_admin_id=admin.admin_id,
+                product_id=product_id,
+                locale=locale,
+            )
+        except ConfigAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._config_error_key(exc.code))
+            )
+        text = self._product_text(locale, item)
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    text,
+                    admin_product_keyboard(
+                        self._t, locale, product_id=str(product_id)
+                    ),
+                )
+            ],
+            callback_answer=callback_answer,
+        )
+
+    async def _catalog_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        token: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        if token == ADMIN_CATALOG_CALLBACK:
+            await self._clear_state_save(session, contact)
+            outcome = await self._catalog_list_outcome(session, admin)
+            return self._as_callback(outcome) if outcome.replies else outcome
+        if not token.startswith(ADMIN_CATALOG_PREFIX):
+            await self._clear_state_save(session, contact)
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        parts = token[len(ADMIN_CATALOG_PREFIX) :].split(":")
+        kind = parts[0] if parts else ""
+        service = CatalogAdminService(session, clock=self._clock)
+
+        if kind == "v" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            product_id = self._parse_uuid(parts[1])
+            if product_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            return await self._product_card_outcome(
+                session, admin, product_id, callback_answer=CallbackAnswer()
+            )
+
+        if kind == "e" and len(parts) == 3:
+            await self._clear_state_save(session, contact)
+            product_id = self._parse_uuid(parts[1])
+            field = CATALOG_EDIT_CODES.get(parts[2])
+            if product_id is None or field is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                await service.get_product(
+                    actor_admin_id=admin.admin_id,
+                    product_id=product_id,
+                    locale=locale,
+                )
+            except ConfigAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._config_error_key(exc.code)
+                    )
+                )
+            await self._save_state(
+                session,
+                contact,
+                {
+                    "step": "catalog_field",
+                    "product_id": str(product_id),
+                    "field": field,
+                },
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, CATALOG_FIELD_PROMPTS[field]),
+                        self._cancel_keyboard(locale, f"{ADMIN_CATALOG_PREFIX}v:{product_id}"),
+                    )
+                ],
+            )
+
+        if kind == "t" and len(parts) == 3:
+            await self._clear_state_save(session, contact)
+            product_id = self._parse_uuid(parts[1])
+            field = CATALOG_FLAG_CODES.get(parts[2])
+            if product_id is None or field is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                current = await service.get_product(
+                    actor_admin_id=admin.admin_id,
+                    product_id=product_id,
+                    locale=locale,
+                )
+                await service.set_flag(
+                    actor_admin_id=admin.admin_id,
+                    product_id=product_id,
+                    field=field,
+                    value=not bool(getattr(current.product, field)),
+                    locale=locale,
+                    request_id=request_id,
+                )
+            except ConfigAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._config_error_key(exc.code)
+                    )
+                )
+            return await self._product_card_outcome(
+                session, admin, product_id, callback_answer=CallbackAnswer()
+            )
+
+        if kind == "tr" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            product_id = self._parse_uuid(parts[1])
+            if product_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                item = await service.get_product(
+                    actor_admin_id=admin.admin_id,
+                    product_id=product_id,
+                    locale=locale,
+                )
+            except ConfigAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._config_error_key(exc.code)
+                    )
+                )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.catalog.translations_title",
+                            name=html.escape(item.name, quote=False),
+                        ),
+                        admin_product_translations_keyboard(
+                            self._t,
+                            locale,
+                            product_id=str(product_id),
+                            available=list(item.translations),
+                            missing=item.missing_locales,
+                        ),
+                    )
+                ],
+            )
+
+        if kind == "tr" and len(parts) == 3 and parts[2] in SUPPORTED_LOCALES:
+            await self._clear_state_save(session, contact)
+            product_id = self._parse_uuid(parts[1])
+            code = parts[2]
+            if product_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                item = await service.get_product(
+                    actor_admin_id=admin.admin_id,
+                    product_id=product_id,
+                    locale=locale,
+                )
+            except ConfigAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._config_error_key(exc.code)
+                    )
+                )
+            if code not in item.translations:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.catalog.translation_locale_title",
+                            name=html.escape(item.name, quote=False),
+                            lang=self._language_label(locale, code),
+                        ),
+                        admin_translation_fields_keyboard(
+                            self._t,
+                            locale,
+                            product_id=str(product_id),
+                            locale_code=code,
+                        ),
+                    )
+                ],
+            )
+
+        if kind == "f" and len(parts) == 4 and parts[2] in SUPPORTED_LOCALES:
+            await self._clear_state_save(session, contact)
+            product_id = self._parse_uuid(parts[1])
+            field = TRANSLATION_FIELD_CODES.get(parts[3])
+            code = parts[2]
+            if product_id is None or field is None or field not in TRANSLATION_FIELDS:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                item = await service.get_product(
+                    actor_admin_id=admin.admin_id,
+                    product_id=product_id,
+                    locale=locale,
+                )
+            except ConfigAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._config_error_key(exc.code)
+                    )
+                )
+            if code not in item.translations:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            await self._save_state(
+                session,
+                contact,
+                {
+                    "step": "catalog_translation",
+                    "product_id": str(product_id),
+                    "locale_code": code,
+                    "field": field,
+                },
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.catalog.prompt_translation",
+                            field=self._t.t(locale, f"admin.catalog.field.{field}"),
+                            lang=self._language_label(locale, code),
+                        ),
+                        self._cancel_keyboard(
+                            locale, f"{ADMIN_CATALOG_PREFIX}tr:{product_id}:{code}"
+                        ),
+                    )
+                ],
+            )
+
+        await self._clear_state_save(session, contact)
+        return HandlerOutcome(
+            callback_answer=self._alert(locale, "error.stale_button")
+        )
+
+    async def _catalog_field_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        product_id = self._parse_uuid(state.get("product_id"))
+        field = state.get("field")
+        if (
+            product_id is None
+            or not isinstance(field, str)
+            or field not in NUMBER_FIELDS
+            or field not in CATALOG_FIELD_PROMPTS
+        ):
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        service = CatalogAdminService(session, clock=self._clock)
+        try:
+            await service.update_number_field(
+                actor_admin_id=admin.admin_id,
+                product_id=product_id,
+                field=field,
+                raw=text,
+                locale=locale,
+                request_id=request_id,
+            )
+        except ConfigAdminError as exc:
+            key = self._config_error_key(exc.code)
+            if exc.code in {
+                CONFIG_INVALID_PRICE,
+                CONFIG_INVALID_NUMBER,
+                CONFIG_INVALID_RULE,
+                CONFIG_INVALID_TEXT,
+            }:
+                return self._text_error(
+                    locale, key, f"{ADMIN_CATALOG_PREFIX}v:{product_id}"
+                )
+            await self._clear_state_save(session, contact)
+            outcome = await self._product_card_outcome(
+                session, admin, product_id, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._product_card_outcome(
+            session,
+            admin,
+            product_id,
+            prefix=self._t.t(locale, "admin.catalog.saved"),
+        )
+        if outcome.replies:
+            return HandlerOutcome(replies=outcome.replies)
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "admin.catalog.saved"))]
+        )
+
+    async def _catalog_translation_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        product_id = self._parse_uuid(state.get("product_id"))
+        code = state.get("locale_code")
+        field = state.get("field")
+        if (
+            product_id is None
+            or not isinstance(code, str)
+            or code not in SUPPORTED_LOCALES
+            or not isinstance(field, str)
+            or field not in TRANSLATION_FIELDS
+        ):
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        service = CatalogAdminService(session, clock=self._clock)
+        try:
+            await service.set_translation(
+                actor_admin_id=admin.admin_id,
+                product_id=product_id,
+                locale_code=code,
+                field=field,
+                raw=text,
+                locale=locale,
+                request_id=request_id,
+            )
+        except ConfigAdminError as exc:
+            key = self._config_error_key(exc.code)
+            if exc.code == CONFIG_INVALID_TEXT:
+                return self._text_error(
+                    locale,
+                    key,
+                    f"{ADMIN_CATALOG_PREFIX}tr:{product_id}:{code}",
+                )
+            await self._clear_state_save(session, contact)
+            outcome = await self._product_card_outcome(
+                session, admin, product_id, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._product_card_outcome(
+            session,
+            admin,
+            product_id,
+            prefix=self._t.t(locale, "admin.catalog.saved"),
+        )
+        if outcome.replies:
+            return HandlerOutcome(replies=outcome.replies)
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "admin.catalog.saved"))]
+        )
+
+    # ---------- Доставка: ориентир Nasr City и самовывоз ----------
+
+    async def _delivery_card_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        *,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = DeliveryAdminService(session, clock=self._clock)
+        try:
+            overview = await service.overview(actor_admin_id=admin.admin_id)
+        except ConfigAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._delivery_error_key(exc.code))
+            )
+        parts = [
+            self._t.t(locale, "admin.delivery.title"),
+            "",
+            self._t.t(locale, "admin.delivery.zones_title"),
+        ]
+        for zone_view in overview.zones:
+            zone = zone_view.zone
+            if zone.pricing_mode is PricingMode.ESTIMATE and zone_view.estimate is not None:
+                line = self._t.t(
+                    locale,
+                    "admin.delivery.zone_estimate",
+                    name=zone.name,
+                    fee=format_money(zone_view.estimate, locale),
+                )
+            else:
+                line = self._t.t(
+                    locale,
+                    "admin.delivery.zone_negotiated",
+                    name=zone.name,
+                )
+            if not zone.is_active:
+                line += f" ({self._t.t(locale, 'admin.delivery.zone_disabled')})"
+            parts.append(line)
+        parts.extend(
+            [
+                "",
+                self._t.t(locale, "admin.delivery.pickup_title"),
+                self._t.t(
+                    locale,
+                    "admin.delivery.pickup_address_line",
+                    value=overview.pickup_address
+                    or self._t.t(locale, "admin.delivery.not_set"),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.delivery.pickup_hours_line",
+                    value=overview.pickup_hours
+                    or self._t.t(locale, "admin.delivery.not_set"),
+                ),
+            ]
+        )
+        text = "\n".join(parts)
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        return HandlerOutcome(
+            replies=[Reply(text, admin_delivery_keyboard(self._t, locale))],
+            callback_answer=callback_answer,
+        )
+
+    async def _delivery_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        token: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        if token == ADMIN_DELIVERY_CALLBACK:
+            await self._clear_state_save(session, contact)
+            outcome = await self._delivery_card_outcome(session, admin)
+            return self._as_callback(outcome) if outcome.replies else outcome
+        if not token.startswith(ADMIN_DELIVERY_PREFIX):
+            await self._clear_state_save(session, contact)
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        action = token[len(ADMIN_DELIVERY_PREFIX) :]
+        prompt = DELIVERY_PROMPT_STEPS.get(action)
+        if prompt is None:
+            await self._clear_state_save(session, contact)
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        step, prompt_key = prompt
+        await self._save_state(session, contact, {"step": step})
+        return HandlerOutcome(
+            callback_answer=CallbackAnswer(),
+            replies=[
+                Reply(
+                    self._t.t(locale, prompt_key),
+                    self._cancel_keyboard(locale, ADMIN_DELIVERY_CALLBACK),
+                )
+            ],
+        )
+
+    async def _delivery_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        step = state.get("step")
+        service = DeliveryAdminService(session, clock=self._clock)
+        try:
+            if step == "delivery_estimate":
+                await service.set_estimate(
+                    actor_admin_id=admin.admin_id, raw=text, request_id=request_id
+                )
+            elif step == "delivery_pickup_address":
+                await service.set_pickup_setting(
+                    actor_admin_id=admin.admin_id,
+                    key="pickup_address",
+                    raw=text,
+                    request_id=request_id,
+                )
+            elif step == "delivery_pickup_hours":
+                await service.set_pickup_setting(
+                    actor_admin_id=admin.admin_id,
+                    key="pickup_hours",
+                    raw=text,
+                    request_id=request_id,
+                )
+            else:
+                await self._clear_state_save(session, contact)
+                return self._menu_outcome(admin)
+        except ConfigAdminError as exc:
+            key = self._delivery_error_key(exc.code)
+            if exc.code in {CONFIG_INVALID_PRICE, CONFIG_INVALID_TEXT}:
+                return self._text_error(locale, key, ADMIN_DELIVERY_CALLBACK)
+            await self._clear_state_save(session, contact)
+            outcome = await self._delivery_card_outcome(
+                session, admin, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._delivery_card_outcome(
+            session,
+            admin,
+            prefix=self._t.t(locale, "admin.delivery.saved"),
+        )
+        if outcome.replies:
+            return HandlerOutcome(replies=outcome.replies)
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "admin.delivery.saved"))]
+        )
 
     # ---------- Заказы: карточка, действия, токены ----------
 

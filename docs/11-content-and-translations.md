@@ -360,7 +360,71 @@
 | `admin.tickets.closed_done` | {number} murojaati yopildi. | Обращение {number} закрыто. | Ticket {number} closed. | تم إغلاق التذكرة {number}. |
 | `admin.tickets.list_title` | Murojaatlar | Обращения | Tickets | التذاكر |
 
-## 10. Что проверить бизнесу перед запуском
+## 10. Администрирование каталога и доставки
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `admin.catalog.list_title` | Katalog mahsulotlari | Каталог товаров | Product catalog | كتالوج المنتجات |
+| `admin.catalog.card_title` | Mahsulot: {name} ({sku}) | Товар: {name} ({sku}) | Product: {name} ({sku}) | المنتج: {name} ({sku}) |
+| `admin.catalog.price` | Narx: {price} | Цена: {price} | Price: {price} | السعر: {price} |
+| `admin.catalog.pack_size` | Paket: {value} dona | Упаковка: {value} шт. | Pack: {value} pcs | العبوة: {value} قطعة |
+| `admin.catalog.min_qty` | Minimal: {value} | Минимум: {value} | Minimum: {value} | الحد الأدنى: {value} |
+| `admin.catalog.qty_step` | Qadam: {value} | Шаг: {value} | Step: {value} | الخطوة: {value} |
+| `admin.catalog.lead_time_days` | Tayyorlash muddati: {value} kun | Срок изготовления: {value} дн. | Lead time: {value} days | مدة التحضير: {value} يوم |
+| `admin.catalog.same_day_ready_stock` | Bugungi qoldiq: {value} | Остаток на сегодня: {value} | Same-day stock: {value} | مخزون اليوم: {value} |
+| `admin.catalog.active` | Holat: {value} | Статус: {value} | Status: {value} | الحالة: {value} |
+| `admin.catalog.status_active` | Faol | Активен | Active | نشط |
+| `admin.catalog.status_inactive` | O‘chirilgan | Выключен | Disabled | معطّل |
+| `admin.catalog.translations` | Tarjimalar: {value} | Переводы: {value} | Translations: {value} | الترجمات: {value} |
+| `admin.catalog.translations_complete` | barcha 4 til | все 4 языка | all 4 languages | جميع اللغات الأربع |
+| `admin.catalog.translations_missing` | yetishmaydi: {locales} | не хватает: {locales} | missing: {locales} | الناقص: {locales} |
+| `admin.catalog.edit_price` | Narxni o‘zgartirish | Изменить цену | Change price | تغيير السعر |
+| `admin.catalog.edit_pack_size` | Paketni o‘zgartirish | Изменить упаковку | Change pack size | تغيير حجم العبوة |
+| `admin.catalog.edit_min_qty` | Minimalni o‘zgartirish | Изменить минимум | Change minimum | تغيير الحد الأدنى |
+| `admin.catalog.edit_qty_step` | Qadamni o‘zgartirish | Изменить шаг | Change step | تغيير الخطوة |
+| `admin.catalog.edit_lead_time` | Muddatni o‘zgartirish | Изменить срок | Change lead time | تغيير المدة |
+| `admin.catalog.toggle_stock` | Bugungi qoldiqni almashtirish | Переключить остаток на сегодня | Toggle same-day stock | تبديل مخزون اليوم |
+| `admin.catalog.toggle_active` | Faollikni almashtirish | Включить/выключить товар | Enable/disable product | تفعيل/تعطيل المنتج |
+| `admin.catalog.translations_button` | Tarjimalar | Переводы | Translations | الترجمات |
+| `admin.catalog.back_to_list` | Katalogga | К каталогу | Back to catalog | العودة إلى الكتالوج |
+| `admin.catalog.translations_title` | «{name}» uchun tarjima tilini tanlang: | Выберите язык перевода для «{name}»: | Choose a translation language for “{name}”: | اختر لغة الترجمة لـ «{name}»: |
+| `admin.catalog.translation_locale_title` | «{name}» ({lang}) tarjimasi: | Перевод «{name}» ({lang}): | Translation of “{name}” ({lang}): | ترجمة «{name}» ({lang}): |
+| `admin.catalog.field.name` | Nomi | Название | Name | الاسم |
+| `admin.catalog.field.short_name` | Qisqa nom | Короткое название | Short name | الاسم المختصر |
+| `admin.catalog.field.description` | Tavsif | Описание | Description | الوصف |
+| `admin.catalog.field.unit_label` | O‘lchov birligi | Единица измерения | Unit | وحدة القياس |
+| `admin.catalog.prompt_price` | Yangi narxni EGP da kiriting (manfiy bo‘lmagan son, nuqtadan keyin ikki xona, masalan 110.00): | Введите новую цену в EGP (неотрицательное число, две цифры после точки, например 110.00): | Enter the new price in EGP (a non-negative number with two decimal places, e.g. 110.00): | أدخل السعر الجديد بالجنيه المصري (رقم غير سالب بخانتين عشريتين، مثل 110.00): |
+| `admin.catalog.prompt_pack_size` | Paket hajmini kiriting (0 dan katta butun son): | Введите размер упаковки (целое число больше 0): | Enter the pack size (an integer greater than 0): | أدخل حجم العبوة (عدد صحيح أكبر من 0): |
+| `admin.catalog.prompt_min_qty` | Minimal miqdorni kiriting (0 dan katta butun son, qadamga karrali): | Введите минимальное количество (целое число больше 0, кратно шагу): | Enter the minimum quantity (an integer greater than 0, a multiple of the step): | أدخل الحد الأدنى للكمية (عدد صحيح أكبر من 0 ومضاعف للخطوة): |
+| `admin.catalog.prompt_qty_step` | Miqdor qadamini kiriting (0 dan katta butun son, paketga karrali): | Введите шаг количества (целое число больше 0, кратно упаковке): | Enter the quantity step (an integer greater than 0, a multiple of the pack): | أدخل خطوة الكمية (عدد صحيح أكبر من 0 ومضاعف للعبوة): |
+| `admin.catalog.prompt_lead_time` | Tayyorlash muddatini kunlarda kiriting (0 dan boshlab butun son): | Введите срок изготовления в днях (целое число от 0): | Enter the lead time in days (an integer from 0): | أدخل مدة التحضير بالأيام (عدد صحيح من 0): |
+| `admin.catalog.prompt_translation` | «{field}» ({lang}) uchun yangi qiymatni kiriting: | Введите новое значение для «{field}» ({lang}): | Enter the new value for “{field}” ({lang}): | أدخل القيمة الجديدة لـ «{field}» ({lang}): |
+| `admin.catalog.invalid_price` | Narx noto‘g‘ri. EGP da manfiy bo‘lmagan sonni nuqtadan keyin ikki xona bilan kiriting. | Некорректная цена. Введите неотрицательное число в EGP с двумя знаками после точки. | Invalid price. Enter a non-negative number in EGP with two decimal places. | السعر غير صحيح. أدخل رقمًا غير سالب بالجنيه المصري بخانتين عشريتين. |
+| `admin.catalog.invalid_number` | Ruxsat etilgan oraliqda butun son kiriting. | Введите целое число в допустимых пределах. | Enter an integer within the allowed range. | أدخل عددًا صحيحًا ضمن النطاق المسموح. |
+| `admin.catalog.invalid_rule` | Qiymatlar mos emas: qadam paketga karrali va undan kichik bo‘lmasligi, minimal esa qadamga karrali va paketdan kichik bo‘lmasligi kerak. | Значения несовместимы: шаг должен быть кратен упаковке и не меньше неё, минимум — кратен шагу и не меньше упаковки. | The values are incompatible: the step must be a multiple of the pack and not smaller, and the minimum must be a multiple of the step and not smaller than the pack. | القيم غير متوافقة: يجب أن تكون الخطوة مضاعفة للعبوة وليست أصغر منها، والحد الأدنى مضاعفًا للخطوة وليس أصغر من العبوة. |
+| `admin.catalog.invalid_text` | Matn bo‘sh bo‘lmasligi va ruxsat etilgan uzunlikdan oshmasligi kerak. | Текст не должен быть пустым или длиннее допустимого. | The text must not be empty or longer than allowed. | يجب ألا يكون النص فارغًا أو أطول من المسموح. |
+| `admin.catalog.translations_required` | Mahsulotni barcha 4 tilda tarjimalarsiz yoqib bo‘lmaydi. | Нельзя включить товар без переводов на все 4 языка. | A product cannot be enabled without translations in all 4 languages. | لا يمكن تفعيل المنتج بدون ترجمات لجميع اللغات الأربع. |
+| `admin.catalog.saved` | Saqlandi. | Сохранено. | Saved. | تم الحفظ. |
+| `admin.delivery.title` | Yetkazib berish va olib ketish | Доставка и самовывоз | Delivery and pickup | التوصيل والاستلام |
+| `admin.delivery.zones_title` | Yetkazib berish zonalari: | Зоны доставки: | Delivery zones: | مناطق التوصيل: |
+| `admin.delivery.zone_estimate` | • {name} — taxminan {fee} (jami summaga kirmaydi) | • {name} — ориентир примерно {fee} (в итог не входит) | • {name} — guide price approx. {fee} (not included in the total) | • {name} — سعر تقريبي حوالي {fee} (لا يدخل في المجموع) |
+| `admin.delivery.zone_negotiated` | • {name} — narx kelishiladi, taxminiy narx yo‘q | • {name} — цена договорная, без ориентира | • {name} — negotiated price, no guide price | • {name} — السعر بالتفاوض، بدون سعر تقريبي |
+| `admin.delivery.zone_disabled` | o‘chirilgan | выключена | disabled | معطّلة |
+| `admin.delivery.pickup_title` | Olib ketish: | Самовывоз: | Pickup: | الاستلام من الفرع: |
+| `admin.delivery.pickup_address_line` | Manzil: {value} | Адрес: {value} | Address: {value} | العنوان: {value} |
+| `admin.delivery.pickup_hours_line` | Vaqt: {value} | Часы: {value} | Hours: {value} | الساعات: {value} |
+| `admin.delivery.not_set` | ko‘rsatilmagan | не указано | not set | غير محدد |
+| `admin.delivery.change_estimate` | Nasr City taxminiy narxini o‘zgartirish | Изменить ориентир Nasr City | Change the Nasr City guide price | تغيير السعر التقريبي لمدينة نصر |
+| `admin.delivery.change_pickup_address` | Olib ketish manzilini o‘zgartirish | Изменить адрес самовывоза | Change the pickup address | تغيير عنوان الاستلام |
+| `admin.delivery.change_pickup_hours` | Olib ketish vaqtini o‘zgartirish | Изменить часы самовывоза | Change the pickup hours | تغيير ساعات الاستلام |
+| `admin.delivery.estimate_prompt` | Nasr City bo‘yicha yangi taxminiy narxni EGP da kiriting (manfiy bo‘lmagan son, nuqtadan keyin ikki xona, masalan 100.00): | Введите новый ориентир доставки по Nasr City в EGP (неотрицательное число, две цифры после точки, например 100.00): | Enter the new Nasr City delivery guide price in EGP (a non-negative number with two decimal places, e.g. 100.00): | أدخل السعر التقريبي الجديد للتوصيل داخل مدينة نصر بالجنيه المصري (رقم غير سالب بخانتين عشريتين، مثل 100.00): |
+| `admin.delivery.pickup_address_prompt` | Olib ketish manzilini kiriting (500 belgigacha): | Введите адрес самовывоза (до 500 символов): | Enter the pickup address (up to 500 characters): | أدخل عنوان الاستلام (حتى 500 حرف): |
+| `admin.delivery.pickup_hours_prompt` | Olib ketish vaqtini kiriting (500 belgigacha): | Введите часы самовывоза (до 500 символов): | Enter the pickup hours (up to 500 characters): | أدخل ساعات الاستلام (حتى 500 حرف): |
+| `admin.delivery.invalid_fee` | Noto‘g‘ri taxminiy narx. EGP da manfiy bo‘lmagan sonni nuqtadan keyin ikki xona bilan kiriting. | Некорректный ориентир. Введите неотрицательное число в EGP с двумя знаками после точки. | Invalid guide price. Enter a non-negative number in EGP with two decimal places. | السعر التقريبي غير صحيح. أدخل رقمًا غير سالب بالجنيه المصري بخانتين عشريتين. |
+| `admin.delivery.invalid_text` | Matn bo‘sh bo‘lmasligi va 500 belgidan oshmasligi kerak. | Текст не должен быть пустым или длиннее 500 символов. | The text must not be empty or longer than 500 characters. | يجب ألا يكون النص فارغًا أو أطول من 500 حرف. |
+| `admin.delivery.saved` | Saqlandi. | Сохранено. | Saved. | تم الحفظ. |
+
+## 11. Что проверить бизнесу перед запуском
 
 1. Узбекские названия и написание (`Mol go‘shtli`, `Tovuq go‘shtli`, `samsa`/`somса`) — носителем языка.
 2. Арабские формулировки и RTL на iOS/Android/Desktop; не заменять `EGP` и латинские плейсхолдеры.

@@ -572,6 +572,199 @@ def admin_admin_detail_keyboard(
     }
 
 
+# ---------- Административные каталог и доставка ----------
+
+ADMIN_CATALOG_CALLBACK = "adm:catalog"
+ADMIN_CATALOG_PREFIX = "adm:cat:"
+ADMIN_DELIVERY_CALLBACK = "adm:delivery"
+ADMIN_DELIVERY_PREFIX = "adm:dlv:"
+PRODUCT_EDIT_CODES: tuple[tuple[str, str], ...] = (
+    ("p", "admin.catalog.edit_price"),
+    ("k", "admin.catalog.edit_pack_size"),
+    ("m", "admin.catalog.edit_min_qty"),
+    ("s", "admin.catalog.edit_qty_step"),
+    ("l", "admin.catalog.edit_lead_time"),
+)
+TRANSLATION_FIELD_CODES: tuple[tuple[str, str], ...] = (
+    ("n", "name"),
+    ("s", "short_name"),
+    ("d", "description"),
+    ("u", "unit_label"),
+)
+
+
+def admin_catalog_list_keyboard(
+    translator: Translator,
+    locale: str,
+    products: list[tuple[str, str]],
+    *,
+    menu_callback: str = "adm:menu",
+) -> dict[str, Any]:
+    """Список товаров: кнопка на каждый товар и возврат в меню."""
+    rows: list[list[dict[str, str]]] = [
+        [
+            {
+                "text": label,
+                "callback_data": f"{ADMIN_CATALOG_PREFIX}v:{product_id}",
+            }
+        ]
+        for label, product_id in products
+    ]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": menu_callback,
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_product_keyboard(
+    translator: Translator, locale: str, *, product_id: str
+) -> dict[str, Any]:
+    """Карточка товара: редактирование полей, флаги, переводы, назад."""
+    rows: list[list[dict[str, str]]] = []
+    edit_buttons = [
+        {
+            "text": translator.t(locale, label_key),
+            "callback_data": f"{ADMIN_CATALOG_PREFIX}e:{product_id}:{code}",
+        }
+        for code, label_key in PRODUCT_EDIT_CODES
+    ]
+    rows.append(edit_buttons[0:2])
+    rows.append(edit_buttons[2:4])
+    rows.append(
+        [
+            edit_buttons[4],
+            {
+                "text": translator.t(locale, "admin.catalog.toggle_stock"),
+                "callback_data": f"{ADMIN_CATALOG_PREFIX}t:{product_id}:s",
+            },
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.catalog.toggle_active"),
+                "callback_data": f"{ADMIN_CATALOG_PREFIX}t:{product_id}:a",
+            },
+            {
+                "text": translator.t(locale, "admin.catalog.translations_button"),
+                "callback_data": f"{ADMIN_CATALOG_PREFIX}tr:{product_id}",
+            },
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.catalog.back_to_list"),
+                "callback_data": ADMIN_CATALOG_CALLBACK,
+            },
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": "adm:menu",
+            },
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_product_translations_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    product_id: str,
+    available: list[str],
+    missing: list[str],
+) -> dict[str, Any]:
+    """Выбор языка перевода товара (отмечает отсутствующие переводы)."""
+    buttons: list[dict[str, str]] = []
+    for code in LANGUAGE_BUTTON_ORDER:
+        mark = "✓" if code in available else "—"
+        buttons.append(
+            {
+                "text": f"{LANGUAGE_FLAGS[code]} {translator.t(locale, f'language.{code}')} {mark}",
+                "callback_data": f"{ADMIN_CATALOG_PREFIX}tr:{product_id}:{code}",
+            }
+        )
+    rows = [buttons[0:2], buttons[2:4]]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.back"),
+                "callback_data": f"{ADMIN_CATALOG_PREFIX}v:{product_id}",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_translation_fields_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    product_id: str,
+    locale_code: str,
+) -> dict[str, Any]:
+    """Выбор поля перевода для редактирования."""
+    labels = {
+        "name": "admin.catalog.field.name",
+        "short_name": "admin.catalog.field.short_name",
+        "description": "admin.catalog.field.description",
+        "unit_label": "admin.catalog.field.unit_label",
+    }
+    buttons = [
+        {
+            "text": translator.t(locale, labels[field]),
+            "callback_data": f"{ADMIN_CATALOG_PREFIX}f:{product_id}:{locale_code}:{code}",
+        }
+        for code, field in TRANSLATION_FIELD_CODES
+    ]
+    rows = [buttons[index : index + 2] for index in range(0, len(buttons), 2)]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.back"),
+                "callback_data": f"{ADMIN_CATALOG_PREFIX}tr:{product_id}",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_delivery_keyboard(
+    translator: Translator, locale: str, *, menu_callback: str = "adm:menu"
+) -> dict[str, Any]:
+    """Раздел доставки: ориентир Nasr City, адрес и часы самовывоза."""
+    rows = [
+        [
+            {
+                "text": translator.t(locale, "admin.delivery.change_estimate"),
+                "callback_data": f"{ADMIN_DELIVERY_PREFIX}est",
+            }
+        ],
+        [
+            {
+                "text": translator.t(locale, "admin.delivery.change_pickup_address"),
+                "callback_data": f"{ADMIN_DELIVERY_PREFIX}addr",
+            },
+            {
+                "text": translator.t(locale, "admin.delivery.change_pickup_hours"),
+                "callback_data": f"{ADMIN_DELIVERY_PREFIX}hours",
+            },
+        ],
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": menu_callback,
+            }
+        ],
+    ]
+    return {"inline_keyboard": rows}
+
+
 # ---------- Административные заказы ----------
 
 ORDER_CALLBACK_PREFIX = "adm:order:"
