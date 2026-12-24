@@ -992,8 +992,43 @@ async def test_ai_faq_returns_db_translation_and_filters_price_entries(
     # шаблонный ответ, а не сгенерированный текст, и следующий провайдер не зовётся.
     provider.faq = FaqMatchResult(knowledge_entry_id="ghost-entry", confidence=0.9)
     replies = await driver.text("سؤال آخر")
-    assert replies[0].text == t.t("ar", "ai.not_understood")
+    assert replies[0].text == t.t("ar", "ai.faq_not_found")
     assert len(provider.faq_calls) == 2
+
+
+async def test_ai_faq_with_empty_knowledge_base_reports_missing_answer(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    ids = await product_ids(clean_db)
+    provider = RecordingProvider(
+        extraction=ExtractionResult(
+            intent="faq",
+            confidence=0.95,
+            product_id=str(ids["samosa_beef"]),
+        ),
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    driver = Driver(processor, messaging, 8021)
+    await driver.onboard("ru")
+
+    # База знаний пуста: вопрос распознан как FAQ, но match_faq не вызывается —
+    # клиент получает честный ответ про отсутствие проверенной записи и
+    # описание распознанного товара из БД (а не «не удалось разобрать»).
+    replies = await driver.text("а какой состав сомсы с говядиной?")
+    assert provider.faq_calls == []
+    expected_prefix = (
+        "Самса с говядиной — Классическая самса с говядиной ручной лепки."
+    )
+    assert replies[0].text == expected_prefix + "\n\n" + t.t("ru", "ai.faq_not_found")
+    assert replies[0].reply_markup == main_menu_keyboard(t, "ru", include_about=True)
+
+    # Если товар не распознан, остаётся только сообщение об отсутствии ответа.
+    provider.extraction = ExtractionResult(intent="faq", confidence=0.95)
+    replies = await driver.text("а какие у вас часы работы?")
+    assert replies[0].text == t.t("ru", "ai.faq_not_found")
+    assert provider.faq_calls == []
 
 
 async def test_ai_invalid_product_or_schema_is_rejected_without_fallback(

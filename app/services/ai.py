@@ -27,6 +27,10 @@ DECISION_CATALOG = "catalog"
 DECISION_ORDER = "order"
 DECISION_CART_ADD = "cart_add"
 DECISION_FAQ = "faq"
+# Вопрос распознан как FAQ, но в проверенной базе знаний нет подходящей записи
+# (или база пуста). Это не «непонятое сообщение» — отвечаем честно, что
+# проверенного ответа пока нет.
+DECISION_FAQ_NOT_FOUND = "faq_not_found"
 DECISION_NOT_UNDERSTOOD = "not_understood"
 DECISION_UNAVAILABLE = "unavailable"
 
@@ -129,7 +133,13 @@ class AiService:
             )
         if intent == "faq":
             if not snippets:
-                return AiDecision(kind=DECISION_NOT_UNDERSTOOD)
+                # База знаний пуста: match_faq нечего выбирать, но вопрос
+                # распознан — клиент получит отдельный ответ про отсутствие
+                # проверенной записи, а не «не удалось разобрать».
+                return AiDecision(
+                    kind=DECISION_FAQ_NOT_FOUND,
+                    product_id=extraction.product_id,
+                )
             try:
                 match = await self._chain.match_faq(  # type: ignore[attr-defined]
                     request.text,
@@ -143,9 +153,13 @@ class AiService:
                 )
                 return AiDecision(kind=DECISION_UNAVAILABLE)
             if match is None or match.confidence < self._min_confidence:
-                return AiDecision(kind=DECISION_NOT_UNDERSTOOD)
+                return AiDecision(
+                    kind=DECISION_FAQ_NOT_FOUND,
+                    product_id=extraction.product_id,
+                )
             return AiDecision(
                 kind=DECISION_FAQ,
                 knowledge_entry_id=match.knowledge_entry_id,
+                product_id=extraction.product_id,
             )
         return AiDecision(kind=DECISION_NOT_UNDERSTOOD)

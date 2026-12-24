@@ -77,6 +77,7 @@ from app.services.ai import (
     DECISION_CART_ADD,
     DECISION_CATALOG,
     DECISION_FAQ,
+    DECISION_FAQ_NOT_FOUND,
     DECISION_NOT_UNDERSTOOD,
     DECISION_ORDER,
     DECISION_UNAVAILABLE,
@@ -1042,16 +1043,24 @@ class BotHandler:
             answer = await KnowledgeRepository(session).get_answer(
                 decision.knowledge_entry_id or "", locale
             )
-            if answer is None:
+            if answer is not None:
                 return HandlerOutcome(
-                    replies=[
-                        Reply(
-                            self._t.t(locale, "ai.not_understood"), self._menu(locale)
-                        )
-                    ]
+                    replies=[Reply(answer.answer, self._menu(locale))]
                 )
             return HandlerOutcome(
-                replies=[Reply(answer.answer, self._menu(locale))]
+                replies=[
+                    await self._faq_not_found_reply(
+                        session, locale, decision.product_id
+                    )
+                ]
+            )
+        if decision.kind == DECISION_FAQ_NOT_FOUND:
+            return HandlerOutcome(
+                replies=[
+                    await self._faq_not_found_reply(
+                        session, locale, decision.product_id
+                    )
+                ]
             )
         if decision.kind == DECISION_NOT_UNDERSTOOD:
             return HandlerOutcome(
@@ -1062,6 +1071,35 @@ class BotHandler:
         return HandlerOutcome(
             replies=[Reply(self._t.t(locale, "ai.not_understood"), self._menu(locale))]
         )
+
+    async def _faq_not_found_reply(
+        self,
+        session: AsyncSession,
+        locale: str,
+        product_id: str | None,
+    ) -> Reply:
+        """Ответ, когда вопрос распознан как FAQ, но проверенной записи нет.
+
+        AI не генерирует факты: если в базе знаний нет подходящей записи, честно
+        говорим об этом. Если AI узнал товар, добавляем его описание из БД —
+        это проверенный бизнес-контент, а не ответ модели.
+        """
+        text = self._t.t(locale, "ai.faq_not_found")
+        if product_id:
+            try:
+                parsed = uuid.UUID(str(product_id))
+            except (TypeError, ValueError):
+                parsed = None
+            if parsed is not None:
+                view = await ProductRepository(session).get_by_id(parsed, locale)
+                if (
+                    view is not None
+                    and view.is_active
+                    and view.has_all_translations
+                    and view.description.strip()
+                ):
+                    text = f"{view.name} — {view.description.strip()}\n\n{text}"
+        return Reply(text, self._menu(locale))
 
     async def _ai_cart_add_reply(
         self,

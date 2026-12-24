@@ -136,6 +136,7 @@
   "ai.buttons_mode": "AI is disabled. You can order with buttons; enable AI with /privacy.",
   "ai.pii_blocked": "Your message appears to contain personal data (phone, address, email, or a number), so I did not send it to AI. Please use the buttons or write without personal data.",
   "ai.not_understood": "I couldn't understand the message. Please choose a section in the menu or rephrase.",
+  "ai.faq_not_found": "There is no verified answer to this question yet. Please choose a section in the menu or ask differently.",
   "ai.add_option": "{name}: {qty} × {unit} — {total}",
   "ai.add_clarify": "Please choose the quantity:",
   "privacy.title": "Privacy and AI",

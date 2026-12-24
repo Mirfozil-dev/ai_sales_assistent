@@ -136,6 +136,7 @@
   "ai.buttons_mode": "AI o‘chirilgan. Buyurtmani tugmalar orqali bering; AI ni yoqish uchun /privacy.",
   "ai.pii_blocked": "Xabaringizda shaxsiy ma’lumotlar (telefon, manzil, pochta yoki raqam) borligi uchun uni AI ga yubormadim. Tugmalardan foydalaning yoki shaxsiy ma’lumotlarsiz yozing.",
   "ai.not_understood": "Xabarni tushunib bo‘lmadi. Menyudan bo‘limni tanlang yoki boshqacha yozing.",
+  "ai.faq_not_found": "Hozircha bu savolga tasdiqlangan bazada javob yo‘q. Menyudan bo‘limni tanlang yoki savolni boshqacha bering.",
   "ai.add_option": "{name}: {qty} × {unit} — {total}",
   "ai.add_clarify": "Qancha olishni xohlaysiz? Variantni tanlang:",
   "privacy.title": "Maxfiylik va AI",
