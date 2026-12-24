@@ -86,6 +86,7 @@ class FakeMessaging:
         self.send_error: BaseException | None = None
         self.callback_error: BaseException | None = None
         self._next_id = 1000
+        self.deleted: list[tuple[int, int]] = []
 
     async def send_text(self, message: OutboundMessage) -> SentMessage:
         if self.send_error is not None:
@@ -104,6 +105,9 @@ class FakeMessaging:
         parse_mode: str = "HTML",
     ) -> None:  # pragma: no cover - в этом инкременте не используется
         return None
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        self.deleted.append((chat_id, message_id))
 
     async def remove_reply_keyboard(self, chat_id: int) -> None:  # pragma: no cover
         return None

@@ -45,6 +45,21 @@ async def test_send_text_builds_payload() -> None:
     await client.close()
 
 
+async def test_delete_message_builds_payload() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    client = _client(handler)
+    await client.delete_message(777, 42)
+    assert seen["url"] == f"https://api.telegram.org/bot{TOKEN}/deleteMessage"
+    assert seen["payload"] == {"chat_id": 777, "message_id": 42}
+    await client.close()
+
+
 async def test_retry_after_429_once() -> None:
     calls = 0
 

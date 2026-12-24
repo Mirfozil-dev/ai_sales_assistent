@@ -125,6 +125,12 @@ class TelegramAPIClient:
             payload["reply_markup"] = reply_markup
         await self._call("editMessageText", payload)
 
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        await self._call(
+            "deleteMessage",
+            {"chat_id": chat_id, "message_id": message_id},
+        )
+
     async def remove_reply_keyboard(self, chat_id: int) -> None:
         await self._call(
             "sendMessage",

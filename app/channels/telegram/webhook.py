@@ -131,6 +131,7 @@ class WebhookProcessor:
         deferred: AiPendingRequest | None = None
         reply_offset = 0
         delivery_keys: list[str] = []
+        reply_keys: list[str] = []
         callback_answer: CallbackAnswer | None = None
         conversation_id: Any = None
         customer_id: Any = None
@@ -240,6 +241,7 @@ class WebhookProcessor:
                     kind=reply.kind,
                 )
                 delivery_keys.append(key)
+                reply_keys.append(key)
             # Кросс-чатовые уведомления (администраторам, клиенту) ставит
             # обработчик; доставляем их тем же проходом после commit-а.
             delivery_keys.extend(outcome.outbox_keys)
@@ -284,6 +286,7 @@ class WebhookProcessor:
                             kind=reply.kind,
                         )
                         delivery_keys.append(key)
+                        reply_keys.append(key)
                     delivery_keys.extend(follow_up.outbox_keys)
                 await session.commit()
 
@@ -305,12 +308,32 @@ class WebhookProcessor:
                     "uncertain": report.uncertain,
                 },
             )
+        combined_results = dict(report.results)
         if outcome.delivery_followups:
             follow_keys = await self._enqueue_followups(
                 outcome.delivery_followups, report.results
             )
             if follow_keys:
-                await deliverer.deliver_keys(follow_keys)
+                follow_report = await deliverer.deliver_keys(follow_keys)
+                combined_results.update(follow_report.results)
+
+        # После успешной отправки нового экрана убираем прежние сообщения-меню
+        # с inline-кнопками, чтобы в чате не копились устаревшие кнопки.
+        if conversation_id is not None and any(
+            combined_results.get(key) == "sent" for key in reply_keys
+        ):
+            try:
+                await deliverer.cleanup_menu_messages(
+                    conversation_id, keep_keys=reply_keys
+                )
+            except Exception as exc:  # noqa: BLE001 - очистка не должна ломать update
+                logger.warning(
+                    "menu_cleanup_failed",
+                    extra={
+                        "update_id": event.update_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
 
         # ---------- Фаза 3: update done и освобождение lease диалога ----------
         async with self._session_factory() as session:

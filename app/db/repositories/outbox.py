@@ -90,6 +90,48 @@ class OutboxRepository:
         ).scalars()
         return list(rows)
 
+    async def list_stale_menu_messages(
+        self,
+        conversation_id: uuid.UUID,
+        *,
+        exclude_keys: Sequence[str] = (),
+    ) -> list[OutboundMessage]:
+        """Доставленные сообщения-меню с inline-кнопками, ещё не удалённые.
+
+        Меню — ответы обработчика (``update:<id>:<n>``) с ``inline_keyboard``;
+        служебные уведомления (заказы, тикеты) имеют другие ключи и не
+        считаются навигационным меню, поэтому не затрагиваются.
+        """
+        stmt = (
+            select(OutboundMessage)
+            .where(
+                OutboundMessage.conversation_id == conversation_id,
+                OutboundMessage.status == OutboundStatus.SENT,
+                OutboundMessage.telegram_message_id.is_not(None),
+                OutboundMessage.deleted_at.is_(None),
+                OutboundMessage.dedup_key.like("update:%"),
+                OutboundMessage.reply_markup.has_key("inline_keyboard"),
+            )
+            .order_by(OutboundMessage.created_at, OutboundMessage.dedup_key)
+            .execution_options(populate_existing=True)
+        )
+        if exclude_keys:
+            stmt = stmt.where(OutboundMessage.dedup_key.not_in(list(exclude_keys)))
+        rows = (await self.session.execute(stmt)).scalars()
+        return list(rows)
+
+    async def mark_deleted(
+        self,
+        message_id: uuid.UUID,
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        await self.session.execute(
+            update(OutboundMessage)
+            .where(OutboundMessage.id == message_id)
+            .values(deleted_at=now or utc_now())
+        )
+
     async def mark_sending(self, message_id: uuid.UUID) -> int | None:
         """Перевести pending → sending и вернуть номер попытки; иначе None."""
         attempts = (

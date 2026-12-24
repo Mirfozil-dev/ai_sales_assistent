@@ -77,6 +77,62 @@ class OutboxDeliverer:
         pending, results, uncertain = await self._prepare_keys(keys)
         return await self._deliver(pending, results, uncertain)
 
+    async def cleanup_menu_messages(
+        self,
+        conversation_id: uuid.UUID,
+        *,
+        keep_keys: Sequence[str] = (),
+    ) -> int:
+        """Удалить из чата прежние сообщения-меню с inline-кнопками.
+
+        Вызывается после успешной отправки нового экрана: пользователь видит
+        только актуальные кнопки, а старые карточки не копятся в переписке.
+        Ошибки Telegram не отменяют уже выполненный сценарий; для 400/403
+        строка помечается удалённой, чтобы не повторять заведомо неуспешный
+        вызов при следующей навигации.
+        """
+        async with self._session_factory() as session:
+            conversation = await session.get(Conversation, conversation_id)
+            if conversation is None:  # pragma: no cover - FK гарантирует связь
+                return 0
+            chat_id = conversation.external_chat_id
+            rows = await OutboxRepository(session).list_stale_menu_messages(
+                conversation_id, exclude_keys=keep_keys
+            )
+            targets = [
+                (row.id, row.telegram_message_id)
+                for row in rows
+                if row.telegram_message_id is not None
+            ]
+        deleted = 0
+        for row_id, telegram_message_id in targets:
+            try:
+                await self._messaging.delete_message(chat_id, telegram_message_id)
+            except TelegramAPIError as exc:
+                logger.warning(
+                    "menu_message_delete_failed",
+                    extra={
+                        "outbox_id": str(row_id),
+                        "error_code": exc.error_code,
+                    },
+                )
+                if exc.error_code not in (400, 403):
+                    continue
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                logger.warning(
+                    "menu_message_delete_failed",
+                    extra={
+                        "outbox_id": str(row_id),
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                continue
+            async with self._session_factory() as session:
+                await OutboxRepository(session).mark_deleted(row_id)
+                await session.commit()
+            deleted += 1
+        return deleted
+
     async def _deliver(
         self,
         pending: list[tuple[uuid.UUID, str]],

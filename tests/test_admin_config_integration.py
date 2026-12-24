@@ -73,6 +73,7 @@ class FakeMessaging:
         self.sent: list[OutboundMessage] = []
         self.callback_answers: list[dict[str, Any]] = []
         self._next_id = 1000
+        self.deleted: list[tuple[int, int]] = []
 
     async def send_text(self, message: OutboundMessage) -> SentMessage:
         self.sent.append(message)
@@ -81,6 +82,9 @@ class FakeMessaging:
 
     async def edit_text(self, *args: Any, **kwargs: Any) -> None:  # pragma: no cover
         return None
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        self.deleted.append((chat_id, message_id))
 
     async def remove_reply_keyboard(self, chat_id: int) -> None:  # pragma: no cover
         return None
