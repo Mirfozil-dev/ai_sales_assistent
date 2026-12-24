@@ -49,6 +49,24 @@ ruff check app tests scripts
 docker compose up --build
 ```
 
+### Локальный запуск без публичного URL (long polling)
+
+Если нет туннеля до `localhost` (ngrok/cloudflared), бота можно запустить через
+`getUpdates` — без webhook и HTTPS:
+
+```bash
+docker compose up -d db
+DATABASE_URL=postgresql+asyncpg://samsa:samsa@localhost:5432/samsa \
+DATABASE_DIRECT_URL=postgresql+asyncpg://samsa:samsa@localhost:5432/samsa \
+ENVIRONMENT=development .venv/bin/alembic upgrade head   # один раз
+.venv/bin/python scripts/run_polling.py
+```
+
+Скрипт использует те же обработчики, БД, outbox и локали, что и webhook-режим,
+но сам забирает обновления. На старте он снимает установленный webhook (иначе
+Telegram не отдаст обновления через `getUpdates`). Для production этот режим не
+используется — там работает webhook на Render.
+
 ## Заглушки вместо доступов
 
 Пока нет реальных ID и ключей, в `.env.example` и `render.yaml` стоят заглушки:

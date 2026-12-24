@@ -178,3 +178,25 @@ class TelegramAPIClient:
 
     async def delete_webhook(self) -> bool:
         return bool(await self._call("deleteWebhook"))
+
+    async def get_me(self) -> dict[str, Any]:
+        result = await self._call("getMe")
+        return dict(result) if isinstance(result, dict) else {}
+
+    async def get_updates(
+        self,
+        *,
+        offset: int | None = None,
+        timeout: int = 25,
+        allowed_updates: tuple[str, ...] | list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Получить обновления через long polling (локальный запуск без webhook)."""
+        payload: dict[str, Any] = {"timeout": timeout}
+        if offset is not None:
+            payload["offset"] = offset
+        if allowed_updates is not None:
+            payload["allowed_updates"] = list(allowed_updates)
+        result = await self._call("getUpdates", payload)
+        if not isinstance(result, list):
+            return []
+        return [item for item in result if isinstance(item, dict)]

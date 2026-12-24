@@ -132,3 +132,34 @@ async def test_answer_callback_and_set_webhook() -> None:
     assert seen[1][1]["allowed_updates"] == ["message", "callback_query"]
     assert seen[1][1]["url"].endswith("/telegram/webhook")
     await client.close()
+
+
+async def test_get_updates_and_delete_webhook_payloads() -> None:
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = str(request.url).rsplit("/", 1)[-1]
+        seen.append((method, json.loads(request.content)))
+        if method == "getMe":
+            return httpx.Response(200, json={"ok": True, "result": {"id": 1, "username": "b"}})
+        if method == "getUpdates":
+            return httpx.Response(
+                200,
+                json={"ok": True, "result": [{"update_id": 10}, "skip", {"update_id": 11}]},
+            )
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    client = _client(handler)
+    assert await client.delete_webhook()
+    assert (await client.get_me())["username"] == "b"
+    updates = await client.get_updates(
+        offset=10, timeout=25, allowed_updates=("message", "callback_query")
+    )
+    assert updates == [{"update_id": 10}, {"update_id": 11}]
+    assert seen[0] == ("deleteWebhook", {})
+    assert seen[1] == ("getMe", {})
+    assert seen[2] == (
+        "getUpdates",
+        {"timeout": 25, "offset": 10, "allowed_updates": ["message", "callback_query"]},
+    )
+    await client.close()
