@@ -181,5 +181,18 @@
   "admin.juice_today.qty": "أدخل الكمية باللترات",
   "admin.calendar.open": "فتح التاريخ",
   "admin.calendar.close": "إغلاق التاريخ",
-  "admin.calendar.max_orders": "الحد اليومي للطلبات"
+  "admin.calendar.max_orders": "الحد اليومي للطلبات",
+  "admin.section_unavailable": "هذا القسم قيد التطوير حاليًا.",
+  "admin.access_denied": "ليس لديك صلاحية لهذا الإجراء.",
+  "admin.admins.list_title": "المسؤولون",
+  "admin.admins.card": "الاسم: {name} · معرف تيليجرام: {telegram_id} · الدور: {role} · اللغة: {language} · الحالة: {status}",
+  "admin.admins.status_active": "نشط",
+  "admin.admins.status_inactive": "غير مفعّل",
+  "admin.admins.invalid_telegram_id": "يجب أن يكون معرف تيليجرام رقمًا موجبًا.",
+  "admin.admins.already_exists": "يوجد مسؤول بهذا المعرف بالفعل.",
+  "admin.admins.invalid_name": "يجب ألا يكون الاسم فارغًا أو أطول من 100 حرف.",
+  "admin.admins.change_role": "تغيير الدور",
+  "admin.admins.change_name": "تغيير الاسم",
+  "admin.admins.change_language": "تغيير اللغة",
+  "admin.admins.last_owner": "لا يمكن إلغاء تفعيل آخر مالك نشط أو خفض دوره."
 }

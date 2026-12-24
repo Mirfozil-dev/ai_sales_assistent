@@ -181,5 +181,18 @@
   "admin.juice_today.qty": "Litr miqdorini kiriting",
   "admin.calendar.open": "Sanani ochish",
   "admin.calendar.close": "Sanani yopish",
-  "admin.calendar.max_orders": "Kunlik buyurtmalar limiti"
+  "admin.calendar.max_orders": "Kunlik buyurtmalar limiti",
+  "admin.section_unavailable": "Bu bo‘lim hozircha ishlab chiqilmoqda.",
+  "admin.access_denied": "Bu amal uchun ruxsat yo‘q.",
+  "admin.admins.list_title": "Administratorlar",
+  "admin.admins.card": "Ism: {name} · Telegram ID: {telegram_id} · Rol: {role} · Til: {language} · Holat: {status}",
+  "admin.admins.status_active": "Faol",
+  "admin.admins.status_inactive": "Faolsizlantirilgan",
+  "admin.admins.invalid_telegram_id": "Telegram ID musbat son bo‘lishi kerak.",
+  "admin.admins.already_exists": "Bu Telegram ID bilan administrator allaqachon mavjud.",
+  "admin.admins.invalid_name": "Ism bo‘sh bo‘lmasligi va 100 belgidan oshmasligi kerak.",
+  "admin.admins.change_role": "Rolni o‘zgartirish",
+  "admin.admins.change_name": "Ismni o‘zgartirish",
+  "admin.admins.change_language": "Tilni o‘zgartirish",
+  "admin.admins.last_owner": "Oxirgi faol egasini o‘chirib bo‘lmaydi yoki rolini pasaytirib bo‘lmaydi."
 }

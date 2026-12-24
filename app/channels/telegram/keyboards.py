@@ -501,3 +501,133 @@ def calendar_inline_keyboard(
         ]
     )
     return {"inline_keyboard": rows}
+
+
+# ---------- Административное меню ----------
+
+ADMIN_MENU_BACK = "adm:menu"
+ADMIN_ADMINS_LIST = "adm:admins:list"
+
+
+def admin_menu_keyboard(
+    translator: Translator,
+    locale: str,
+    sections: list[tuple[str, str]],
+) -> dict[str, Any]:
+    """Меню администратора: только разделы, разрешённые роли (отображение)."""
+    buttons = [
+        {"text": translator.t(locale, label_key), "callback_data": callback}
+        for callback, label_key in sections
+    ]
+    rows = [buttons[index : index + 2] for index in range(0, len(buttons), 2)]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.close"),
+                "callback_data": "adm:close",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_options_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    options: list[tuple[str, str]],
+    cancel_callback: str | None = None,
+    columns: int = 1,
+) -> dict[str, Any]:
+    """Варианты выбора (роль/язык) с необязательной кнопкой отмены."""
+    buttons = [
+        {"text": label, "callback_data": callback} for label, callback in options
+    ]
+    rows = [
+        buttons[index : index + columns] for index in range(0, len(buttons), columns)
+    ]
+    if cancel_callback is not None:
+        rows.append(
+            [
+                {
+                    "text": translator.t(locale, "common.cancel"),
+                    "callback_data": cancel_callback,
+                }
+            ]
+        )
+    return {"inline_keyboard": rows}
+
+
+def admin_admins_list_keyboard(
+    translator: Translator,
+    locale: str,
+    admins: list[tuple[dict[str, str], str]],
+) -> dict[str, Any]:
+    """Список администраторов: кнопка на каждого + «Добавить» и меню."""
+    rows: list[list[dict[str, str]]] = []
+    for button, callback in admins:
+        rows.append([{**button, "callback_data": callback}])
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.admins.add"),
+                "callback_data": "adm:admins:add",
+            }
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": ADMIN_MENU_BACK,
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_admin_detail_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    admin_id: str,
+    is_active: bool,
+) -> dict[str, Any]:
+    """Карточка администратора: роль, имя, язык, активация, назад."""
+    toggle_key = "admin.admins.deactivate" if is_active else "admin.admins.activate"
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": translator.t(locale, "admin.admins.change_role"),
+                    "callback_data": f"adm:admins:role:{admin_id}",
+                },
+                {
+                    "text": translator.t(locale, "admin.admins.change_language"),
+                    "callback_data": f"adm:admins:lang:{admin_id}",
+                },
+            ],
+            [
+                {
+                    "text": translator.t(locale, "admin.admins.change_name"),
+                    "callback_data": f"adm:admins:name:{admin_id}",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, toggle_key),
+                    "callback_data": f"adm:admins:toggle:{admin_id}",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "common.back"),
+                    "callback_data": ADMIN_ADMINS_LIST,
+                },
+                {
+                    "text": translator.t(locale, "admin.menu.title"),
+                    "callback_data": ADMIN_MENU_BACK,
+                },
+            ],
+        ]
+    }

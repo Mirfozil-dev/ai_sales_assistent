@@ -1,14 +1,15 @@
-"""Администраторы и bootstrap Owner из BOOTSTRAP_OWNER_TELEGRAM_ID."""
+"""Администраторы, роли и журнал административных действий."""
 
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models.admins import AdminRole, AdminUser
+from app.db.models.admins import AdminAuditLog, AdminRole, AdminUser
 from app.db.models.common import utc_now
 
 
@@ -23,10 +24,100 @@ class AdminUserRepository:
             )
         ).scalar_one_or_none()
 
+    async def get_by_id(self, admin_id: uuid.UUID) -> AdminUser | None:
+        return await self.session.get(
+            AdminUser, admin_id, populate_existing=True
+        )
+
     async def get_role_by_code(self, code: str) -> AdminRole | None:
         return (
             await self.session.execute(select(AdminRole).where(AdminRole.code == code))
         ).scalar_one_or_none()
+
+    async def get_with_role(
+        self, admin_id: uuid.UUID
+    ) -> tuple[AdminUser, AdminRole] | None:
+        row = (
+            await self.session.execute(
+                select(AdminUser, AdminRole)
+                .join(AdminRole, AdminRole.id == AdminUser.role_id)
+                .where(AdminUser.id == admin_id)
+                .execution_options(populate_existing=True)
+            )
+        ).one_or_none()
+        return (row[0], row[1]) if row is not None else None
+
+    async def get_with_role_by_telegram_id(
+        self, telegram_user_id: int, *, active_only: bool = False
+    ) -> tuple[AdminUser, AdminRole] | None:
+        stmt = (
+            select(AdminUser, AdminRole)
+            .join(AdminRole, AdminRole.id == AdminUser.role_id)
+            .where(AdminUser.telegram_user_id == telegram_user_id)
+        )
+        if active_only:
+            stmt = stmt.where(AdminUser.is_active.is_(True))
+        row = (
+            await self.session.execute(
+                stmt.execution_options(populate_existing=True)
+            )
+        ).one_or_none()
+        return (row[0], row[1]) if row is not None else None
+
+    async def list_with_roles(self) -> list[tuple[AdminUser, AdminRole]]:
+        rows = (
+            await self.session.execute(
+                select(AdminUser, AdminRole)
+                .join(AdminRole, AdminRole.id == AdminUser.role_id)
+                .order_by(AdminUser.created_at, AdminUser.id)
+            )
+        ).all()
+        return [(row[0], row[1]) for row in rows]
+
+    async def lock_active_owner_rows(self) -> list[AdminUser]:
+        """Заблокировать активных owner-ов для проверки «последний owner»."""
+        return list(
+            (
+                await self.session.execute(
+                    select(AdminUser)
+                    .join(AdminRole, AdminRole.id == AdminUser.role_id)
+                    .where(
+                        AdminRole.code == "owner",
+                        AdminUser.is_active.is_(True),
+                    )
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    async def add_audit(
+        self,
+        *,
+        admin_user_id: uuid.UUID | None,
+        action: str,
+        entity_type: str,
+        entity_id: str,
+        before: dict[str, Any] | None,
+        after: dict[str, Any] | None,
+        request_id: str | None = None,
+        now=None,
+    ) -> AdminAuditLog:
+        entry = AdminAuditLog(
+            admin_user_id=admin_user_id,
+            action=action,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            before=before,
+            after=after,
+            request_id=request_id,
+            created_at=now or utc_now(),
+        )
+        self.session.add(entry)
+        await self.session.flush()
+        return entry
 
     async def ensure_bootstrap_owner(
         self,

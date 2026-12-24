@@ -181,5 +181,18 @@
   "admin.juice_today.qty": "Enter quantity in liters",
   "admin.calendar.open": "Open date",
   "admin.calendar.close": "Close date",
-  "admin.calendar.max_orders": "Daily order limit"
+  "admin.calendar.max_orders": "Daily order limit",
+  "admin.section_unavailable": "This section is coming soon.",
+  "admin.access_denied": "You do not have permission to do this.",
+  "admin.admins.list_title": "Administrators",
+  "admin.admins.card": "Name: {name} · Telegram ID: {telegram_id} · Role: {role} · Language: {language} · Status: {status}",
+  "admin.admins.status_active": "Active",
+  "admin.admins.status_inactive": "Deactivated",
+  "admin.admins.invalid_telegram_id": "Telegram ID must be a positive number.",
+  "admin.admins.already_exists": "An administrator with this Telegram ID already exists.",
+  "admin.admins.invalid_name": "The name must not be empty or longer than 100 characters.",
+  "admin.admins.change_role": "Change role",
+  "admin.admins.change_name": "Change name",
+  "admin.admins.change_language": "Change language",
+  "admin.admins.last_owner": "The last active owner cannot be deactivated or demoted."
 }

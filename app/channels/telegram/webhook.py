@@ -32,6 +32,7 @@ from app.channels.base import EventType, InboundEvent, MessagingPort
 from app.channels.telegram.client import TelegramAPIError
 from app.channels.telegram.handlers import BotHandler, CallbackAnswer, ContactContext
 from app.channels.telegram.normalize import normalize_update
+from app.channels.telegram.types import AdminContext
 from app.db.repositories.admin_users import AdminUserRepository
 from app.db.repositories.conversations import ConversationRepository
 from app.db.repositories.customers import CustomerRepository
@@ -187,6 +188,19 @@ class WebhookProcessor:
                     display_name=event.first_name or "Owner",
                 )
 
+            admin_context: AdminContext | None = None
+            admin_row = await AdminUserRepository(
+                session
+            ).get_with_role_by_telegram_id(event.external_user_id, active_only=True)
+            if admin_row is not None:
+                admin_user, admin_role = admin_row
+                admin_context = AdminContext(
+                    admin_id=admin_user.id,
+                    role_code=admin_role.code,
+                    language_code=admin_user.language_code,
+                    display_name=admin_user.display_name,
+                )
+
             contact = ContactContext(
                 customer_id=customer.id,
                 conversation_id=conversation.id,
@@ -194,6 +208,7 @@ class WebhookProcessor:
                 handling_mode=conversation.handling_mode,
                 language_code=language_code,
                 context=dict(conversation.context or {}),
+                admin=admin_context,
             )
             outcome = await self._handler.handle(session, event, contact)
             if event.event_type is not EventType.CALLBACK:

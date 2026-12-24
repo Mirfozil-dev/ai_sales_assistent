@@ -181,5 +181,18 @@
   "admin.juice_today.qty": "Введите количество литров",
   "admin.calendar.open": "Открыть дату",
   "admin.calendar.close": "Закрыть дату",
-  "admin.calendar.max_orders": "Дневной лимит заказов"
+  "admin.calendar.max_orders": "Дневной лимит заказов",
+  "admin.section_unavailable": "Этот раздел пока в разработке.",
+  "admin.access_denied": "Недостаточно прав для этого действия.",
+  "admin.admins.list_title": "Администраторы",
+  "admin.admins.card": "Имя: {name} · Telegram ID: {telegram_id} · Роль: {role} · Язык: {language} · Статус: {status}",
+  "admin.admins.status_active": "Активен",
+  "admin.admins.status_inactive": "Деактивирован",
+  "admin.admins.invalid_telegram_id": "Telegram ID должен быть положительным числом.",
+  "admin.admins.already_exists": "Администратор с таким Telegram ID уже существует.",
+  "admin.admins.invalid_name": "Имя не должно быть пустым или длиннее 100 символов.",
+  "admin.admins.change_role": "Изменить роль",
+  "admin.admins.change_name": "Изменить имя",
+  "admin.admins.change_language": "Изменить язык",
+  "admin.admins.last_owner": "Нельзя деактивировать или понизить последнего активного владельца."
 }

@@ -246,6 +246,19 @@
 | `admin.calendar.open` | Sanani ochish | Открыть дату | Open date | فتح التاريخ |
 | `admin.calendar.close` | Sanani yopish | Закрыть дату | Close date | إغلاق التاريخ |
 | `admin.calendar.max_orders` | Kunlik buyurtmalar limiti | Дневной лимит заказов | Daily order limit | الحد اليومي للطلبات |
+| `admin.section_unavailable` | Bu bo‘lim hozircha ishlab chiqilmoqda. | Этот раздел пока в разработке. | This section is coming soon. | هذا القسم قيد التطوير حاليًا. |
+| `admin.access_denied` | Bu amal uchun ruxsat yo‘q. | Недостаточно прав для этого действия. | You do not have permission to do this. | ليس لديك صلاحية لهذا الإجراء. |
+| `admin.admins.list_title` | Administratorlar | Администраторы | Administrators | المسؤولون |
+| `admin.admins.card` | Ism: {name} · Telegram ID: {telegram_id} · Rol: {role} · Til: {language} · Holat: {status} | Имя: {name} · Telegram ID: {telegram_id} · Роль: {role} · Язык: {language} · Статус: {status} | Name: {name} · Telegram ID: {telegram_id} · Role: {role} · Language: {language} · Status: {status} | الاسم: {name} · معرف تيليجرام: {telegram_id} · الدور: {role} · اللغة: {language} · الحالة: {status} |
+| `admin.admins.status_active` | Faol | Активен | Active | نشط |
+| `admin.admins.status_inactive` | Faolsizlantirilgan | Деактивирован | Deactivated | غير مفعّل |
+| `admin.admins.invalid_telegram_id` | Telegram ID musbat son bo‘lishi kerak. | Telegram ID должен быть положительным числом. | Telegram ID must be a positive number. | يجب أن يكون معرف تيليجرام رقمًا موجبًا. |
+| `admin.admins.already_exists` | Bu Telegram ID bilan administrator allaqachon mavjud. | Администратор с таким Telegram ID уже существует. | An administrator with this Telegram ID already exists. | يوجد مسؤول بهذا المعرف بالفعل. |
+| `admin.admins.invalid_name` | Ism bo‘sh bo‘lmasligi va 100 belgidan oshmasligi kerak. | Имя не должно быть пустым или длиннее 100 символов. | The name must not be empty or longer than 100 characters. | يجب ألا يكون الاسم فارغًا أو أطول من 100 حرف. |
+| `admin.admins.change_role` | Rolni o‘zgartirish | Изменить роль | Change role | تغيير الدور |
+| `admin.admins.change_name` | Ismni o‘zgartirish | Изменить имя | Change name | تغيير الاسم |
+| `admin.admins.change_language` | Tilni o‘zgartirish | Изменить язык | Change language | تغيير اللغة |
+| `admin.admins.last_owner` | Oxirgi faol egasini o‘chirib bo‘lmaydi yoki rolini pasaytirib bo‘lmaydi. | Нельзя деактивировать или понизить последнего активного владельца. | The last active owner cannot be deactivated or demoted. | لا يمكن إلغاء تفعيل آخر مالك نشط أو خفض دوره. |
 
 ## 10. Что проверить бизнесу перед запуском
 

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import math
 import uuid
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -21,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.policy import PROVIDER_LABEL_KEYS, AiHandlerConfig
 from app.ai.redaction import contains_sensitive_data
 from app.channels.base import EventType, InboundEvent
+from app.channels.telegram.admin import AdminHandler
 from app.channels.telegram.keyboards import (
     ai_add_options_inline_keyboard,
     calendar_inline_keyboard,
@@ -35,6 +35,12 @@ from app.channels.telegram.keyboards import (
     privacy_inline_keyboard,
     product_inline_keyboard,
     review_inline_keyboard,
+)
+from app.channels.telegram.types import (
+    CallbackAnswer,
+    ContactContext,
+    HandlerOutcome,
+    Reply,
 )
 from app.db.models.customers import LanguageSource
 from app.db.repositories.ai import ConsentRepository, KnowledgeRepository
@@ -134,44 +140,6 @@ DELIVERY_ZONE_CODES: dict[str, str] = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class ContactContext:
-    """Идентификаторы и состояние диалога, уже загруженные из БД."""
-
-    customer_id: uuid.UUID
-    conversation_id: uuid.UUID
-    flow_state: FlowState
-    handling_mode: HandlingMode
-    language_code: str | None
-    context: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def locale(self) -> str:
-        return self.language_code if self.language_code in SUPPORTED_LOCALES else FALLBACK_LOCALE
-
-
-@dataclass(frozen=True, slots=True)
-class Reply:
-    """Готовый текст исходящего сообщения и его клавиатура."""
-
-    text: str
-    reply_markup: dict[str, Any] | None = None
-    kind: str = "text"
-
-
-@dataclass(frozen=True, slots=True)
-class CallbackAnswer:
-    text: str | None = None
-    show_alert: bool = False
-
-
-@dataclass(slots=True)
-class HandlerOutcome:
-    replies: list[Reply] = field(default_factory=list)
-    callback_answer: CallbackAnswer | None = None
-    deferred_ai: AiPendingRequest | None = None
-
-
 def parse_command(text: str | None) -> str | None:
     """Выделить имя команды из ``/start@bot payload``; None для обычного текста."""
     if not text:
@@ -195,6 +163,7 @@ class BotHandler:
         self._t = translator
         self._clock = clock
         self._ai_config = ai_config
+        self._admin = AdminHandler(translator, clock=clock)
 
     async def handle(
         self,
@@ -296,6 +265,28 @@ class BotHandler:
         event: InboundEvent,
         contact: ContactContext,
     ) -> HandlerOutcome:
+        if event.event_type is EventType.MESSAGE and event.text is not None:
+            command = parse_command(event.text)
+            if command == "admin" and contact.admin is not None:
+                # Админский чат использует язык администратора и не требует
+                # выбранного клиентского языка.
+                return await self._admin.handle_command(
+                    session, contact, request_id=f"update:{event.update_id}"
+                )
+            if contact.admin is not None and self._admin.has_state(contact):
+                if command is None:
+                    return await self._admin.handle_text(
+                        session,
+                        event,
+                        contact,
+                        request_id=f"update:{event.update_id}",
+                    )
+                # Любая другая команда выходит из админской формы.
+                contact = await self._admin.clear_state(session, contact)
+        elif contact.admin is not None and self._admin.has_state(contact):
+            # Нетекстовое событие (геолокация/контакт) тоже выходит из формы.
+            contact = await self._admin.clear_state(session, contact)
+
         if contact.language_code is None:
             # До явного выбора языка — только экран выбора языка.
             await self._log_incoming(session, event, contact, None)
@@ -718,6 +709,19 @@ class BotHandler:
         contact: ContactContext,
     ) -> HandlerOutcome:
         locale = contact.locale
+        token = event.callback_token or ""
+        if token.startswith("adm:"):
+            if contact.admin is None:
+                return HandlerOutcome(callback_answer=self._stale(locale))
+            return await self._admin.handle_callback(
+                session,
+                event,
+                contact,
+                token,
+                request_id=f"update:{event.update_id}",
+            )
+        if contact.admin is not None and self._admin.has_state(contact):
+            contact = await self._admin.clear_state(session, contact)
         if contact.handling_mode is HandlingMode.HUMAN:
             return HandlerOutcome(
                 callback_answer=CallbackAnswer(
@@ -725,7 +729,6 @@ class BotHandler:
                 )
             )
 
-        token = event.callback_token or ""
         if token.startswith("lang:"):
             return await self._select_language(session, token[len("lang:") :], contact)
 
