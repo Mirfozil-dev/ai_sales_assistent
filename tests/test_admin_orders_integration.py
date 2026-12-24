@@ -25,7 +25,7 @@ from sqlalchemy import select, text, update
 
 from app.channels.base import OutboundMessage, SentMessage
 from app.channels.telegram.handlers import BotHandler
-from app.channels.telegram.keyboards import main_menu_keyboard
+from app.channels.telegram.keyboards import main_reply_keyboard
 from app.channels.telegram.webhook import WebhookProcessor
 from app.db.models.admins import AdminAuditLog, AdminUser
 from app.db.models.calendar import DailyCapacity, PreorderCalendar
@@ -819,7 +819,7 @@ async def test_delivery_quote_approve_and_customer_accept_flow(
     assert answers[0]["text"] is None
     own = for_chat(replies, client_chat)
     assert own[0].text == t.t("en", "order.confirmed")
-    assert own[0].reply_markup == main_menu_keyboard(t, "en", include_about=True)
+    assert own[0].reply_markup == main_reply_keyboard(t, "en")
     order = await get_order(clean_db, order_id)
     assert order.status is OrderStatus.CONFIRMED
     assert order.customer_responded_at == FIXED_NOW
@@ -925,7 +925,7 @@ async def test_pickup_order_decline_reject_revise_and_cancel(
     assert order1.customer_responded_at == FIXED_NOW
     own = for_chat(replies, chat1)
     assert own[0].text == t.t("en", "order.declined")
-    assert own[0].reply_markup == main_menu_keyboard(t, "en", include_about=True)
+    assert own[0].reply_markup == main_reply_keyboard(t, "en")
     admin_notes = for_chat(replies, OWNER_ID)
     assert admin_notes[0].text == t.t(
         "ru",

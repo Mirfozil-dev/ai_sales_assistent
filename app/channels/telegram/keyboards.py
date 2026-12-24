@@ -1,9 +1,12 @@
-"""Клавиатуры Telegram: inline-меню/язык и reply-кнопка геолокации.
+"""Клавиатуры Telegram: reply-меню, inline-кнопки сценариев и геолокация.
 
-Callback-данные статических кнопок языка и главного меню короткие и не зависят
-от языка интерфейса: ``lang:{uz|ru|en|ar}`` и ``menu:{order|catalog|orders|
-language|support|about}``. Reply-клавиатура геолокации используется только на
-шаге адреса (``entering_location``).
+Главное меню — только постоянная reply-клавиатура ``main_reply_keyboard``;
+inline-кнопок главного меню в сообщениях нет. Inline-клавиатуры используются
+для выбора языка и действий внутри сценария (каталог, корзина, календарь,
+согласие/политика, поддержка, админка). Старые callback-данные ``menu:*`` и
+``nav:menu`` из ранее отправленных сообщений продолжают обрабатываться
+обработчиком, но новые клавиатуры их не содержат. Reply-клавиатура геолокации
+используется только на шаге адреса (``entering_location``).
 """
 
 from __future__ import annotations
@@ -28,14 +31,6 @@ LANGUAGE_FLAGS: dict[str, str] = {
     "en": "🇬🇧",
     "ar": "🇪🇬",
 }
-MAIN_MENU_CALLBACKS: dict[str, str] = {
-    "order": "menu:order",
-    "catalog": "menu:catalog",
-    "orders": "menu:orders",
-    "language": "menu:language",
-    "support": "menu:support",
-    "about": "menu:about",
-}
 
 
 def language_inline_keyboard(translator: Translator, locale: str) -> dict[str, Any]:
@@ -50,39 +45,13 @@ def language_inline_keyboard(translator: Translator, locale: str) -> dict[str, A
     return {"inline_keyboard": [buttons[0:2], buttons[2:4]]}
 
 
-def main_menu_keyboard(
-    translator: Translator,
-    locale: str,
-    *,
-    include_about: bool = False,
-) -> dict[str, Any]:
-    """Главное меню: «Заказать», «Меню», «Мои заказы», «Язык», «Помощь» (+ «О нас»)."""
-    order = {"text": translator.t(locale, "menu.order"), "callback_data": "menu:order"}
-    catalog = {"text": translator.t(locale, "menu.catalog"), "callback_data": "menu:catalog"}
-    orders = {"text": translator.t(locale, "menu.orders"), "callback_data": "menu:orders"}
-    language = {
-        "text": translator.t(locale, "menu.language"),
-        "callback_data": "menu:language",
-    }
-    support = {"text": translator.t(locale, "menu.support"), "callback_data": "menu:support"}
-
-    rows: list[list[dict[str, str]]] = [
-        [order, catalog],
-        [orders, language],
-        [support],
-    ]
-    if include_about:
-        rows[2].append(
-            {"text": translator.t(locale, "menu.about"), "callback_data": "menu:about"}
-        )
-    return {"inline_keyboard": rows}
-
-
 def main_reply_keyboard(translator: Translator, locale: str) -> dict[str, Any]:
     """Постоянная reply-клавиатура главного меню у поля ввода текста.
 
-    Кнопки отправляют обычный текст-метку; обработчик распознаёт метки текущей
-    локали и выполняет то же действие, что и inline-меню, до вызова AI.
+    Единственный тип кнопок главного меню. Кнопки отправляют обычный
+    текст-метку; обработчик распознаёт метки текущей локали и выполняет
+    действие раздела до вызова AI. Старые inline-callback ``menu:*``
+    поддерживаются для совместимости.
     """
     rows = (
         ("menu.order", "menu.catalog"),
@@ -122,7 +91,7 @@ def ai_consent_inline_keyboard(translator: Translator, locale: str) -> dict[str,
 def privacy_inline_keyboard(
     translator: Translator, locale: str, *, has_consent: bool
 ) -> dict[str, Any]:
-    """Кнопка включения/отзыва согласия AI и переход в главное меню."""
+    """Кнопка включения/отзыва согласия AI (главное меню — reply-клавиатура)."""
     action = (
         {
             "text": translator.t(locale, "privacy.ai_revoke"),
@@ -134,17 +103,7 @@ def privacy_inline_keyboard(
             "callback_data": "privacy:ai:accept",
         }
     )
-    return {
-        "inline_keyboard": [
-            [action],
-            [
-                {
-                    "text": translator.t(locale, "menu.title"),
-                    "callback_data": "nav:menu",
-                }
-            ],
-        ]
-    }
+    return {"inline_keyboard": [[action]]}
 
 
 def ai_add_options_inline_keyboard(
@@ -164,14 +123,6 @@ def ai_add_options_inline_keyboard(
         ]
         for units, label in options
     ]
-    rows.append(
-        [
-            {
-                "text": translator.t(locale, "menu.title"),
-                "callback_data": "nav:menu",
-            }
-        ]
-    )
     return {"inline_keyboard": rows}
 
 
@@ -204,7 +155,7 @@ def catalog_inline_keyboard(
     locale: str,
     products: list[tuple[str, str]],
 ) -> dict[str, Any]:
-    """Список товаров: ``(sku, подпись)`` → карточка товара, корзина и меню."""
+    """Список товаров: ``(sku, подпись)`` → карточка товара и корзина."""
     rows: list[list[dict[str, str]]] = []
     for sku, label in products:
         rows.append([{"text": label, "callback_data": f"cat:open:{sku}"}])
@@ -213,14 +164,6 @@ def catalog_inline_keyboard(
             {
                 "text": translator.t(locale, "cart.title"),
                 "callback_data": "cart:view",
-            }
-        ]
-    )
-    rows.append(
-        [
-            {
-                "text": translator.t(locale, "menu.title"),
-                "callback_data": "nav:menu",
             }
         ]
     )
@@ -267,7 +210,7 @@ def cart_inline_keyboard(
     locale: str,
     items: list[tuple[str, str, int]],
 ) -> dict[str, Any]:
-    """Корзина: изменение количества по позициям, выбор даты, каталог и меню."""
+    """Корзина: изменение количества по позициям, выбор даты и каталог."""
     rows: list[list[dict[str, str]]] = []
     if items:
         rows.append(
@@ -296,11 +239,7 @@ def cart_inline_keyboard(
             {
                 "text": translator.t(locale, "catalog.title"),
                 "callback_data": "catalog:open",
-            },
-            {
-                "text": translator.t(locale, "menu.title"),
-                "callback_data": "nav:menu",
-            },
+            }
         ]
     )
     return {"inline_keyboard": rows}

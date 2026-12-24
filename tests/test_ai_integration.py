@@ -30,10 +30,7 @@ from app.ai.guard import AiUsageGuard
 from app.ai.policy import AiHandlerConfig
 from app.channels.base import OutboundMessage, SentMessage
 from app.channels.telegram.handlers import BotHandler
-from app.channels.telegram.keyboards import (
-    main_menu_keyboard,
-    main_reply_keyboard,
-)
+from app.channels.telegram.keyboards import main_reply_keyboard
 from app.channels.telegram.webhook import WebhookProcessor
 from app.config import Settings
 from app.db.models.ai import AiInteraction, AiRuntimeState, AiUsageDaily
@@ -504,7 +501,17 @@ async def test_language_selection_grants_consent_and_free_text_answers_immediate
     call = provider.extract_calls[0]
     assert call["text"] == "hello"
     assert call["locale"] == "en"
-    assert set(call["allowed_intents"]) == {"catalog", "cart_add", "faq", "order", "other"}
+    assert set(call["allowed_intents"]) == {
+        "greeting",
+        "thanks",
+        "goodbye",
+        "operator",
+        "catalog",
+        "cart_add",
+        "faq",
+        "order",
+        "other",
+    }
     assert {item["sku"] for item in call["catalog"]} == {
         "samosa_beef",
         "samosa_chicken",
@@ -579,7 +586,7 @@ async def test_privacy_revoke_buttons_mode_and_privacy_accept(
             retention_days="30",
         )
     )
-    assert callbacks(replies[0].reply_markup) == ["privacy:ai:revoke", "nav:menu"]
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:revoke"]
 
     replies, answers = await driver.cb("privacy:ai:revoke")
     assert answers[0]["text"] is None
@@ -595,7 +602,7 @@ async def test_privacy_revoke_buttons_mode_and_privacy_accept(
 
     # /privacy снова предлагает включить AI.
     replies = await driver.text("/privacy")
-    assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept", "nav:menu"]
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept"]
 
     replies, answers = await driver.cb("privacy:ai:accept")
     assert answers[0]["text"] is None
@@ -705,7 +712,7 @@ async def test_consent_revoke_via_privacy(clean_db: Database) -> None:
 
     replies = await driver.text("/privacy")
     assert "Google Gemini" in replies[0].text
-    assert callbacks(replies[0].reply_markup) == ["privacy:ai:revoke", "nav:menu"]
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:revoke"]
 
     replies, answers = await driver.cb("privacy:ai:revoke")
     assert answers[0]["text"] is None
@@ -720,7 +727,7 @@ async def test_consent_revoke_via_privacy(clean_db: Database) -> None:
     assert provider.extract_calls == []
     # Старая кнопка «Отозвать» уже не активна, /privacy снова предлагает включить.
     replies = await driver.text("/privacy")
-    assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept", "nav:menu"]
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept"]
 
     # После отзыва подсказка про AI при смене языка не показывается.
     replies, answers = await driver.cb("lang:ru")
@@ -900,7 +907,7 @@ async def test_ai_cart_add_offers_backend_priced_options_and_waits_for_confirmat
         unit="pack of 4 pcs",
         total="330.00 EGP",
     )
-    assert list(buttons)[-1] == "nav:menu"
+    assert all(key.startswith("ai:add:") for key in buttons)
     # До подтверждения корзина не меняется.
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.context.get("cart_items") in (None, [])
@@ -986,7 +993,7 @@ async def test_ai_faq_returns_db_translation_and_filters_price_entries(
     ]
     # Ответ — локализованный текст из knowledge_translations, а не текст AI.
     assert replies[0].text == "الدفع نقدًا عند الاستلام."
-    assert replies[0].reply_markup == main_menu_keyboard(t, "ar", include_about=True)
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ar")
 
     # Неизвестный ID записи FAQ отклоняется без fallback: клиент получает
     # шаблонный ответ, а не сгенерированный текст, и следующий провайдер не зовётся.
@@ -1022,13 +1029,54 @@ async def test_ai_faq_with_empty_knowledge_base_reports_missing_answer(
         "Самса с говядиной — Классическая самса с говядиной ручной лепки."
     )
     assert replies[0].text == expected_prefix + "\n\n" + t.t("ru", "ai.faq_not_found")
-    assert replies[0].reply_markup == main_menu_keyboard(t, "ru", include_about=True)
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
 
     # Если товар не распознан, остаётся только сообщение об отсутствии ответа.
     provider.extraction = ExtractionResult(intent="faq", confidence=0.95)
     replies = await driver.text("а какие у вас часы работы?")
     assert replies[0].text == t.t("ru", "ai.faq_not_found")
     assert provider.faq_calls == []
+
+
+async def test_ai_social_intents_use_backend_templates_and_unknown_suggests_operator(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="greeting", confidence=0.95)
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    driver = Driver(processor, messaging, 8022)
+    await driver.onboard("ru")
+
+    # Приветствие/благодарность/прощание/запрос оператора: AI только распознаёт
+    # интент, а ответ — локализованный шаблон backend; меню остаётся reply-клавиатурой.
+    for intent, key in (
+        ("greeting", "ai.greeting"),
+        ("thanks", "ai.thanks"),
+        ("goodbye", "ai.goodbye"),
+        ("operator", "ai.operator"),
+    ):
+        provider.extraction = ExtractionResult(intent=intent, confidence=0.95)
+        replies = await driver.text(f"text-{intent}")
+        assert replies[0].text == t.t("ru", key)
+        assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
+
+    # Неизвестный вопрос без ответа в базе знаний: честное «не знаю» и
+    # предложение связаться с оператором (кнопка «Помощь» / /support).
+    provider.extraction = ExtractionResult(intent="other", confidence=0.9)
+    replies = await driver.text("непонятный вопрос")
+    assert replies[0].text == t.t("ru", "ai.not_understood")
+    assert "не знаю" in replies[0].text
+    assert "Помощь" in replies[0].text and "/support" in replies[0].text
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
+
+    # Низкая уверенность модели даёт тот же безопасный ответ, а не догадку.
+    provider.extraction = ExtractionResult(intent="catalog", confidence=0.1)
+    replies = await driver.text("что-то невнятное")
+    assert replies[0].text == t.t("ru", "ai.not_understood")
+    assert len(provider.extract_calls) == 6
 
 
 async def test_ai_invalid_product_or_schema_is_rejected_without_fallback(
@@ -1185,7 +1233,7 @@ async def test_ai_fallback_failure_records_usage_and_buttons_keep_working(
     assert len(first.extract_calls) == 1
     assert len(second.extract_calls) == 2
     assert replies[0].text == t.t("en", "error.ai_unavailable")
-    assert replies[0].reply_markup == main_menu_keyboard(t, "en", include_about=True)
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
     # Открыты все настроенные провайдеры → владельцу уведомление один раз на окно.
     assert notified == [("gemini", "groq")]
 
@@ -1268,7 +1316,7 @@ async def test_ai_disabled_or_without_providers_returns_unavailable_without_prom
         await driver.onboard("en")
         replies = await driver.text("hello")
         assert replies[0].text == t.t("en", "error.ai_unavailable")
-        assert replies[0].reply_markup == main_menu_keyboard(t, "en", include_about=True)
+        assert replies[0].reply_markup == main_reply_keyboard(t, "en")
         async with clean_db.session_factory() as session:
             assert list((await session.execute(select(CustomerConsent))).scalars()) == []
             assert list((await session.execute(select(AiInteraction))).scalars()) == []

@@ -21,10 +21,7 @@ from sqlalchemy import select, text
 
 from app.channels.base import OutboundMessage, SentMessage
 from app.channels.telegram.handlers import BotHandler
-from app.channels.telegram.keyboards import (
-    main_menu_keyboard,
-    main_reply_keyboard,
-)
+from app.channels.telegram.keyboards import main_reply_keyboard
 from app.channels.telegram.webhook import WebhookProcessor
 from app.db.models.admins import BusinessSetting
 from app.db.models.calendar import (
@@ -521,9 +518,7 @@ async def test_pickup_flow_samosa_cart_calendar_draft_review_submit(
     # Геолокация вне шага адреса не заменяет текст и не меняет заказ.
     replies = await driver.location(30.0, 31.0)
     assert replies[0].text == t.t("en", "error.open_menu")
-    assert callbacks(replies[0].reply_markup) == callbacks(
-        main_menu_keyboard(t, "en", include_about=True)
-    )
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
 
     # menu:order → каталог.
     replies, answers = await driver.cb("menu:order")
@@ -673,9 +668,7 @@ async def test_pickup_flow_samosa_cart_calendar_draft_review_submit(
     replies, answers = await driver.cb("review:submit")
     assert answers[0]["text"] is None
     assert [reply.text for reply in replies] == [t.t("en", "review.sent")]
-    assert callbacks(replies[0].reply_markup) == callbacks(
-        main_menu_keyboard(t, "en", include_about=True)
-    )
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.AWAITING_ADMIN_APPROVAL
     assert conversation.context == {}
@@ -1021,9 +1014,7 @@ async def test_delivery_nasr_location_review_and_submit(clean_db: Database) -> N
     replies, answers = await driver.cb("review:submit")
     assert answers[0]["text"] is None
     assert [reply.text for reply in replies] == [t.t("en", "review.sent")]
-    assert callbacks(replies[0].reply_markup) == callbacks(
-        main_menu_keyboard(t, "en", include_about=True)
-    )
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
     order = await get_order(clean_db, order_id)
     assert order.status is OrderStatus.PENDING_ADMIN_APPROVAL
     assert order.fulfillment_type is FulfillmentType.DELIVERY
@@ -1091,9 +1082,7 @@ async def test_cancel_menu_and_cancel_command_clear_draft(clean_db: Database) ->
     # /cancel отменяет черновик и очищает корзину.
     replies = await driver.text("/cancel")
     assert replies[0].text == t.t("en", "flow.cancelled")
-    assert callbacks(replies[0].reply_markup) == callbacks(
-        main_menu_keyboard(t, "en", include_about=True)
-    )
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.IDLE
     assert conversation.context == {}

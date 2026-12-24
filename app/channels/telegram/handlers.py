@@ -31,7 +31,6 @@ from app.channels.telegram.keyboards import (
     language_inline_keyboard,
     location_actions_inline_keyboard,
     location_request_keyboard,
-    main_menu_keyboard,
     main_reply_keyboard,
     privacy_inline_keyboard,
     product_inline_keyboard,
@@ -101,8 +100,12 @@ from app.services.ai import (
     DECISION_CATALOG,
     DECISION_FAQ,
     DECISION_FAQ_NOT_FOUND,
+    DECISION_GOODBYE,
+    DECISION_GREETING,
     DECISION_NOT_UNDERSTOOD,
+    DECISION_OPERATOR,
     DECISION_ORDER,
+    DECISION_THANKS,
     DECISION_UNAVAILABLE,
     AiDecision,
     AiPendingRequest,
@@ -325,14 +328,14 @@ class BotHandler:
                 return await self._handle_location(session, event, contact, locale)
             # Геолокация вне шага адреса не меняет заказ и не заменяет текст.
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
+                replies=[Reply(self._t.t(locale, "error.open_menu"), self._reply_menu(locale))]
             )
 
         if event.event_type is EventType.UNSUPPORTED or event.text is None:
             if contact.flow_state is FlowState.ENTERING_LOCATION:
                 return self._repeat_location(locale)
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "error.text_only"), self._menu(locale))]
+                replies=[Reply(self._t.t(locale, "error.text_only"), self._reply_menu(locale))]
             )
 
         command = parse_command(event.text)
@@ -356,7 +359,7 @@ class BotHandler:
         if contact.flow_state in AI_FREE_TEXT_STATES:
             return await self._handle_free_text(session, event, contact, locale)
         return HandlerOutcome(
-            replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
+            replies=[Reply(self._t.t(locale, "error.open_menu"), self._reply_menu(locale))]
         )
 
     async def _handle_command(
@@ -381,7 +384,7 @@ class BotHandler:
             ]
             if contact.flow_state is FlowState.ENTERING_LOCATION:
                 replies.append(
-                    Reply(self._t.t(locale, "menu.title"), self._menu(locale))
+                    Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale))
                 )
             return HandlerOutcome(replies=replies)
         if command == "menu":
@@ -397,7 +400,7 @@ class BotHandler:
             ]
             if contact.flow_state is FlowState.ENTERING_LOCATION:
                 replies.append(
-                    Reply(self._t.t(locale, "menu.title"), self._menu(locale))
+                    Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale))
                 )
             return HandlerOutcome(replies=replies)
         if command == "order":
@@ -415,7 +418,7 @@ class BotHandler:
             )
         if command == "help":
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "help.text"), self._menu(locale))]
+                replies=[Reply(self._t.t(locale, "help.text"), self._reply_menu(locale))]
             )
         if command == "privacy":
             return await self._privacy_outcome(session, contact, locale)
@@ -423,7 +426,7 @@ class BotHandler:
             return await self._support_outcome(session, event, contact, locale)
         return HandlerOutcome(
             replies=[
-                Reply(self._t.t(locale, "error.unknown_command"), self._menu(locale))
+                Reply(self._t.t(locale, "error.unknown_command"), self._reply_menu(locale))
             ]
         )
 
@@ -549,15 +552,15 @@ class BotHandler:
             return HandlerOutcome(
                 replies=[
                     Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale)),
-                    Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+                    Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale)),
                 ]
             )
         if had_work:
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "flow.cancelled"), self._menu(locale))]
+                replies=[Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale))]
             )
         return HandlerOutcome(
-            replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
+            replies=[Reply(self._t.t(locale, "error.open_menu"), self._reply_menu(locale))]
         )
 
     async def _continue_order(
@@ -638,7 +641,7 @@ class BotHandler:
                 replies=[
                     Reply(
                         self._flow_error_text(locale, exc.code),
-                        self._menu(locale),
+                        self._reply_menu(locale),
                     )
                 ]
             )
@@ -702,7 +705,7 @@ class BotHandler:
         return HandlerOutcome(
             replies=[
                 Reply(self._t.t(locale, "final.expired"), self._reply_menu(locale)),
-                Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+                Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale)),
             ]
         )
 
@@ -944,7 +947,7 @@ class BotHandler:
             )
             replies = self._maybe_done(locale, contact)
             replies.append(
-                Reply(self._t.t(locale, "menu.title"), self._menu(locale))
+                Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale))
             )
             return HandlerOutcome(callback_answer=CallbackAnswer(), replies=replies)
 
@@ -1008,7 +1011,7 @@ class BotHandler:
             await self._save(session, contact, state=FlowState.IDLE, context={})
             return HandlerOutcome(
                 callback_answer=CallbackAnswer(),
-                replies=[Reply(self._t.t(locale, "final.expired"), self._menu(locale))],
+                replies=[Reply(self._t.t(locale, "final.expired"), self._reply_menu(locale))],
             )
         if (
             order.status is not OrderStatus.AWAITING_CUSTOMER_ACCEPTANCE
@@ -1038,7 +1041,7 @@ class BotHandler:
         text_key = "order.confirmed" if accepted else "order.declined"
         return HandlerOutcome(
             callback_answer=CallbackAnswer(),
-            replies=[Reply(self._t.t(locale, text_key), self._menu(locale))],
+            replies=[Reply(self._t.t(locale, text_key), self._reply_menu(locale))],
             outbox_keys=outbox_keys,
         )
 
@@ -1067,11 +1070,11 @@ class BotHandler:
         if contact.flow_state is FlowState.ENTERING_LOCATION:
             replies = [
                 Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale)),
-                Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
+                Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale)),
             ]
         else:
             replies = [
-                Reply(self._t.t(locale, "flow.cancelled"), self._menu(locale))
+                Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale))
             ]
         return HandlerOutcome(callback_answer=CallbackAnswer(), replies=replies)
 
@@ -1124,7 +1127,7 @@ class BotHandler:
             except OrderFlowError as exc:  # pragma: no cover - каталог не зависит от корзины
                 return HandlerOutcome(
                     replies=[
-                        Reply(self._flow_error_text(locale, exc.code), self._menu(locale))
+                        Reply(self._flow_error_text(locale, exc.code), self._reply_menu(locale))
                     ]
                 )
             replies = self._maybe_done(locale, contact)
@@ -1149,7 +1152,7 @@ class BotHandler:
         )
         replies = self._maybe_done(locale, contact)
         replies.append(
-            Reply(self._t.t(locale, "error.section_unavailable"), self._menu(locale))
+            Reply(self._t.t(locale, "error.section_unavailable"), self._reply_menu(locale))
         )
         return HandlerOutcome(replies=replies)
 
@@ -1192,12 +1195,12 @@ class BotHandler:
         if cfg is None:
             # Обработчик собран без AI-настроек (например, в изолированных тестах).
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
+                replies=[Reply(self._t.t(locale, "error.open_menu"), self._reply_menu(locale))]
             )
         if not cfg.available:
             return HandlerOutcome(
                 replies=[
-                    Reply(self._t.t(locale, "error.ai_unavailable"), self._menu(locale))
+                    Reply(self._t.t(locale, "error.ai_unavailable"), self._reply_menu(locale))
                 ]
             )
         context = self._copy_context(contact)
@@ -1205,13 +1208,13 @@ class BotHandler:
             # Клиент отказался от AI или отозвал согласие в /privacy.
             return HandlerOutcome(
                 replies=[
-                    Reply(self._t.t(locale, "ai.buttons_mode"), self._menu(locale))
+                    Reply(self._t.t(locale, "ai.buttons_mode"), self._reply_menu(locale))
                 ]
             )
         if contains_sensitive_data(event.text):
             # PII/адрес не отправляем в AI и согласие на такое сообщение не пишем.
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "ai.pii_blocked"), self._menu(locale))]
+                replies=[Reply(self._t.t(locale, "ai.pii_blocked"), self._reply_menu(locale))]
             )
         consent = await ConsentRepository(session).get_active(
             contact.customer_id,
@@ -1254,7 +1257,7 @@ class BotHandler:
         if decision.kind == DECISION_UNAVAILABLE:
             return HandlerOutcome(
                 replies=[
-                    Reply(self._t.t(locale, "error.ai_unavailable"), self._menu(locale))
+                    Reply(self._t.t(locale, "error.ai_unavailable"), self._reply_menu(locale))
                 ]
             )
         if decision.kind == DECISION_CATALOG:
@@ -1270,7 +1273,7 @@ class BotHandler:
             except OrderFlowError as exc:  # pragma: no cover
                 return HandlerOutcome(
                     replies=[
-                        Reply(self._flow_error_text(locale, exc.code), self._menu(locale))
+                        Reply(self._flow_error_text(locale, exc.code), self._reply_menu(locale))
                     ]
                 )
             replies = self._maybe_done(locale, contact)
@@ -1288,7 +1291,7 @@ class BotHandler:
             )
             if answer is not None:
                 return HandlerOutcome(
-                    replies=[Reply(answer.answer, self._menu(locale))]
+                    replies=[Reply(answer.answer, self._reply_menu(locale))]
                 )
             return HandlerOutcome(
                 replies=[
@@ -1305,14 +1308,32 @@ class BotHandler:
                     )
                 ]
             )
+        # Простые социальные интенты: AI только распознал намерение, ответ —
+        # локализованный шаблон backend. Свободный текст AI не генерирует.
+        if decision.kind == DECISION_GREETING:
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "ai.greeting"), self._reply_menu(locale))]
+            )
+        if decision.kind == DECISION_THANKS:
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "ai.thanks"), self._reply_menu(locale))]
+            )
+        if decision.kind == DECISION_GOODBYE:
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "ai.goodbye"), self._reply_menu(locale))]
+            )
+        if decision.kind == DECISION_OPERATOR:
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "ai.operator"), self._reply_menu(locale))]
+            )
         if decision.kind == DECISION_NOT_UNDERSTOOD:
             return HandlerOutcome(
                 replies=[
-                    Reply(self._t.t(locale, "ai.not_understood"), self._menu(locale))
+                    Reply(self._t.t(locale, "ai.not_understood"), self._reply_menu(locale))
                 ]
             )
         return HandlerOutcome(
-            replies=[Reply(self._t.t(locale, "ai.not_understood"), self._menu(locale))]
+            replies=[Reply(self._t.t(locale, "ai.not_understood"), self._reply_menu(locale))]
         )
 
     async def _faq_not_found_reply(
@@ -1342,7 +1363,7 @@ class BotHandler:
                     and view.description.strip()
                 ):
                     text = f"{view.name} — {view.description.strip()}\n\n{text}"
-        return Reply(text, self._menu(locale))
+        return Reply(text, self._reply_menu(locale))
 
     async def _ai_cart_add_reply(
         self,
@@ -1357,7 +1378,7 @@ class BotHandler:
         except (TypeError, ValueError):
             return HandlerOutcome(
                 replies=[
-                    Reply(self._t.t(locale, "ai.not_understood"), self._menu(locale))
+                    Reply(self._t.t(locale, "ai.not_understood"), self._reply_menu(locale))
                 ]
             )
         view = await ProductRepository(session).get_by_id(product_id, locale)
@@ -1366,7 +1387,7 @@ class BotHandler:
                 replies=[
                     Reply(
                         self._t.t(locale, "error.product_unavailable"),
-                        self._menu(locale),
+                        self._reply_menu(locale),
                     )
                 ]
             )
@@ -1456,7 +1477,7 @@ class BotHandler:
                     replies=[
                         Reply(
                             self._t.t(locale, "ai.consent.needs_resend"),
-                            self._menu(locale),
+                            self._reply_menu(locale),
                         )
                     ],
                 )
@@ -1466,7 +1487,7 @@ class BotHandler:
             return HandlerOutcome(
                 callback_answer=CallbackAnswer(),
                 replies=[
-                    Reply(self._t.t(locale, "ai.consent.declined"), self._menu(locale))
+                    Reply(self._t.t(locale, "ai.consent.declined"), self._reply_menu(locale))
                 ],
             )
         if token == "privacy:ai:accept":
@@ -1488,7 +1509,7 @@ class BotHandler:
                 callback_answer=CallbackAnswer(),
                 replies=[
                     Reply(
-                        self._t.t(locale, "ai.consent.granted"), self._menu(locale)
+                        self._t.t(locale, "ai.consent.granted"), self._reply_menu(locale)
                     )
                 ],
             )
@@ -1504,7 +1525,7 @@ class BotHandler:
                 callback_answer=CallbackAnswer(),
                 replies=[
                     Reply(
-                        self._t.t(locale, "ai.consent.revoked"), self._menu(locale)
+                        self._t.t(locale, "ai.consent.revoked"), self._reply_menu(locale)
                     )
                 ],
             )
@@ -2354,7 +2375,7 @@ class BotHandler:
         return HandlerOutcome(
             callback_answer=CallbackAnswer(),
             replies=[
-                Reply(self._t.t(locale, "review.sent"), self._menu(locale))
+                Reply(self._t.t(locale, "review.sent"), self._reply_menu(locale))
             ],
             outbox_keys=outbox_keys,
         )
@@ -2597,6 +2618,3 @@ class BotHandler:
             self._t.t(locale, "language.choose"),
             language_inline_keyboard(self._t, locale),
         )
-
-    def _menu(self, locale: str) -> dict[str, Any]:
-        return main_menu_keyboard(self._t, locale, include_about=True)

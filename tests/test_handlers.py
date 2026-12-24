@@ -4,9 +4,12 @@ from app.channels.base import EventType, InboundEvent
 from app.channels.telegram.handlers import parse_command
 from app.channels.telegram.keyboards import (
     LANGUAGE_BUTTON_ORDER,
+    ai_add_options_inline_keyboard,
+    cart_inline_keyboard,
+    catalog_inline_keyboard,
     language_inline_keyboard,
-    main_menu_keyboard,
     main_reply_keyboard,
+    privacy_inline_keyboard,
 )
 from app.channels.telegram.webhook import event_dedup_key
 from app.i18n.translator import get_translator
@@ -67,24 +70,27 @@ def test_language_keyboard_has_four_native_buttons() -> None:
     assert all(len(button["callback_data"].encode("utf-8")) <= 64 for button in buttons)
 
 
-def test_main_menu_keyboard_callbacks_and_labels() -> None:
+def test_scenario_keyboards_do_not_embed_inline_main_menu() -> None:
+    """Главное меню — только reply-клавиатура; в сценариях нет inline menu/nav:menu."""
     t = get_translator()
     for locale in ("uz", "ru", "en", "ar"):
-        keyboard = main_menu_keyboard(t, locale, include_about=True)
-        buttons = [button for row in keyboard["inline_keyboard"] for button in row]
-        assert [button["callback_data"] for button in buttons] == [
-            "menu:order",
-            "menu:catalog",
-            "menu:orders",
-            "menu:language",
-            "menu:support",
-            "menu:about",
+        keyboards = [
+            catalog_inline_keyboard(t, locale, [("samosa_beef", "Beef samosa")]),
+            cart_inline_keyboard(t, locale, []),
+            privacy_inline_keyboard(t, locale, has_consent=True),
+            privacy_inline_keyboard(t, locale, has_consent=False),
+            ai_add_options_inline_keyboard(
+                t, locale, sku="samosa_beef", options=[(4, "4 pcs")]
+            ),
         ]
-        assert buttons[0]["text"] == t.t(locale, "menu.order")
-        assert buttons[4]["text"] == t.t(locale, "menu.support")
-        assert buttons[5]["text"] == t.t(locale, "menu.about")
-        for button in buttons:
-            assert len(button["callback_data"].encode("utf-8")) <= 64
+        for keyboard in keyboards:
+            data = [
+                button.get("callback_data", "")
+                for row in keyboard["inline_keyboard"]
+                for button in row
+            ]
+            assert "nav:menu" not in data
+            assert not any(item.startswith("menu:") for item in data)
 
 
 def test_main_reply_keyboard_rows_and_labels() -> None:

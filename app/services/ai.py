@@ -27,10 +27,18 @@ DECISION_CATALOG = "catalog"
 DECISION_ORDER = "order"
 DECISION_CART_ADD = "cart_add"
 DECISION_FAQ = "faq"
+# Простые социальные интенты: AI только распознаёт намерение, а текст ответа —
+# локализованный шаблон backend (AI не генерирует свободные ответы).
+DECISION_GREETING = "greeting"
+DECISION_THANKS = "thanks"
+DECISION_GOODBYE = "goodbye"
+DECISION_OPERATOR = "operator"
 # Вопрос распознан как FAQ, но в проверенной базе знаний нет подходящей записи
 # (или база пуста). Это не «непонятое сообщение» — отвечаем честно, что
-# проверенного ответа пока нет.
+# проверенного ответа пока нет, и предлагаем связаться с оператором.
 DECISION_FAQ_NOT_FOUND = "faq_not_found"
+# AI не смог уверенно отнести текст ни к одному интенту: честно говорим, что
+# не знаем ответа, и предлагаем связаться с оператором.
 DECISION_NOT_UNDERSTOOD = "not_understood"
 DECISION_UNAVAILABLE = "unavailable"
 
@@ -119,6 +127,14 @@ class AiService:
             return AiDecision(kind=DECISION_NOT_UNDERSTOOD)
 
         intent = extraction.intent
+        if intent == "greeting":
+            return AiDecision(kind=DECISION_GREETING)
+        if intent == "thanks":
+            return AiDecision(kind=DECISION_THANKS)
+        if intent == "goodbye":
+            return AiDecision(kind=DECISION_GOODBYE)
+        if intent == "operator":
+            return AiDecision(kind=DECISION_OPERATOR)
         if intent == "catalog":
             return AiDecision(kind=DECISION_CATALOG)
         if intent == "order":

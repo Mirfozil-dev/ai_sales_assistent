@@ -9,7 +9,14 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 # Разрешённые интенты для извлечения из свободного текста.
+# greeting/thanks/goodbye/operator обслуживаются локализованными шаблонами
+# backend (AI не пишет ответы сам); other/низкая уверенность → честное
+# «не знаю» + предложение связаться с оператором.
 AI_ALLOWED_INTENTS: tuple[str, ...] = (
+    "greeting",
+    "thanks",
+    "goodbye",
+    "operator",
     "catalog",
     "cart_add",
     "faq",
