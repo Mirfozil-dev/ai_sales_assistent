@@ -496,7 +496,6 @@ async def test_start_language_choice_then_callback_shows_menu(clean_db: Database
         t.t("ru", key)
         for key in (
             "menu.order",
-            "menu.catalog",
             "menu.orders",
             "menu.language",
             "menu.support",

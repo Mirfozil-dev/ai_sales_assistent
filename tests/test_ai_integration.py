@@ -760,7 +760,6 @@ async def test_language_selected_uses_reply_menu_and_free_text_answers_immediate
         t.t("en", key)
         for key in (
             "menu.order",
-            "menu.catalog",
             "menu.orders",
             "menu.language",
             "menu.support",

@@ -101,7 +101,7 @@ def test_main_reply_keyboard_rows_and_labels() -> None:
         assert keyboard["is_persistent"] is True
         rows = [[button["text"] for button in row] for row in keyboard["keyboard"]]
         assert rows == [
-            [t.t(locale, "menu.order"), t.t(locale, "menu.catalog")],
+            [t.t(locale, "menu.order")],
             [t.t(locale, "menu.orders"), t.t(locale, "menu.language")],
             [t.t(locale, "menu.support"), t.t(locale, "menu.about")],
         ]
