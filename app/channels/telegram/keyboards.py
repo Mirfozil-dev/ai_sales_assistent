@@ -631,3 +631,61 @@ def admin_admin_detail_keyboard(
             ],
         ]
     }
+
+
+# ---------- Административные заказы ----------
+
+ORDER_CALLBACK_PREFIX = "adm:order:"
+ORDERS_LIST_CALLBACK = "adm:orders"
+DELIVERY_OPTION_CODES: tuple[tuple[str, str], ...] = (
+    ("nasr", "admin.order.fulfillment.nasr_city"),
+    ("outside", "admin.order.fulfillment.outside_nasr_city"),
+    ("pickup", "admin.order.fulfillment.pickup"),
+)
+
+
+def admin_orders_list_keyboard(
+    translator: Translator,
+    locale: str,
+    orders: list[tuple[str, str]],
+    *,
+    menu_callback: str = ADMIN_MENU_BACK,
+) -> dict[str, Any]:
+    """Список заказов: кнопка на каждый заказ и возврат в меню."""
+    rows: list[list[dict[str, str]]] = [
+        [{"text": label, "callback_data": callback}]
+        for label, callback in orders
+    ]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": menu_callback,
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_order_delivery_keyboard(
+    translator: Translator, locale: str, *, order_id: str
+) -> dict[str, Any]:
+    """Выбор нового способа получения/зоны для заказа (короткие коды)."""
+    rows: list[list[dict[str, str]]] = [
+        [
+            {
+                "text": translator.t(locale, label_key),
+                "callback_data": f"adm:order:setff:{order_id}:{code}",
+            }
+        ]
+        for code, label_key in DELIVERY_OPTION_CODES
+    ]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.cancel"),
+                "callback_data": f"adm:order:view:{order_id}",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}

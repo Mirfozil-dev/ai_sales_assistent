@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -69,6 +70,20 @@ class OutboxRepository:
             await self.session.execute(
                 select(OutboundMessage)
                 .where(OutboundMessage.dedup_key.like(f"{prefix}%"))
+                .order_by(OutboundMessage.dedup_key)
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+        return list(rows)
+
+    async def list_for_keys(self, keys: Sequence[str]) -> list[OutboundMessage]:
+        """Исходящие с указанными ``dedup_key`` (ответы update и уведомления)."""
+        if not keys:
+            return []
+        rows = (
+            await self.session.execute(
+                select(OutboundMessage)
+                .where(OutboundMessage.dedup_key.in_(list(keys)))
                 .order_by(OutboundMessage.dedup_key)
                 .execution_options(populate_existing=True)
             )

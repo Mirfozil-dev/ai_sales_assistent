@@ -127,6 +127,7 @@ class WebhookProcessor:
 
         deferred: AiPendingRequest | None = None
         reply_offset = 0
+        delivery_keys: list[str] = []
         callback_answer: CallbackAnswer | None = None
         conversation_id: Any = None
         customer_id: Any = None
@@ -227,13 +228,18 @@ class WebhookProcessor:
 
             outbox = OutboxRepository(session)
             for index, reply in enumerate(outcome.replies):
+                key = f"update:{event.update_id}:{index}"
                 await outbox.enqueue(
                     conversation_id=conversation.id,
-                    dedup_key=f"update:{event.update_id}:{index}",
+                    dedup_key=key,
                     text=reply.text,
                     reply_markup=reply.reply_markup,
                     kind=reply.kind,
                 )
+                delivery_keys.append(key)
+            # Кросс-чатовые уведомления (администраторам, клиенту) ставит
+            # обработчик; доставляем их тем же проходом после commit-а.
+            delivery_keys.extend(outcome.outbox_keys)
             reply_offset = len(outcome.replies)
             callback_answer = outcome.callback_answer
             if event.event_type is EventType.CALLBACK and callback_answer is None:
@@ -266,13 +272,16 @@ class WebhookProcessor:
                     )
                     outbox = OutboxRepository(session)
                     for index, reply in enumerate(follow_up.replies):
+                        key = f"update:{event.update_id}:{reply_offset + index}"
                         await outbox.enqueue(
                             conversation_id=conversation_id,
-                            dedup_key=f"update:{event.update_id}:{reply_offset + index}",
+                            dedup_key=key,
                             text=reply.text,
                             reply_markup=reply.reply_markup,
                             kind=reply.kind,
                         )
+                        delivery_keys.append(key)
+                    delivery_keys.extend(follow_up.outbox_keys)
                 await session.commit()
 
         # ---------- Фаза 2: ответ на callback и доставка исходящих ----------
@@ -281,7 +290,7 @@ class WebhookProcessor:
             await self._answer_callback(event.callback_id, answer)
 
         deliverer = OutboxDeliverer(self._session_factory, self._messaging)
-        report = await deliverer.deliver_update(event.update_id)
+        report = await deliverer.deliver_keys(delivery_keys)
         if report.failed or report.undeliverable or report.uncertain:
             logger.warning(
                 "outbox_delivery_incomplete",

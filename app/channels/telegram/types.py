@@ -70,6 +70,10 @@ class HandlerOutcome:
     replies: list[Reply] = field(default_factory=list)
     callback_answer: CallbackAnswer | None = None
     deferred_ai: AiPendingRequest | None = None
+    # dedup_key уведомлений, уже поставленных в outbox обработчиком (например,
+    # карточка заказа администратору или финальные условия клиенту). Webhook
+    # доставляет их в фазе 2 вместе с ответами текущего update.
+    outbox_keys: list[str] = field(default_factory=list)
 
 
 __all__ = [

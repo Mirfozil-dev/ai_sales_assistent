@@ -17,7 +17,13 @@ from app.db.models.calendar import (
     PreorderCalendar,
     ProductDailyStock,
 )
-from app.db.models.ordering import Order, OrderItem, OrderStatusHistory
+from app.db.models.ordering import (
+    Order,
+    OrderItem,
+    OrderNote,
+    OrderStatusHistory,
+    PaymentStatusHistory,
+)
 from app.domain.common.money import ZERO
 from app.domain.common.timeutils import business_timezone
 from app.domain.ordering.statuses import (
@@ -90,6 +96,80 @@ class OrderRepository:
             .scalars()
             .all()
         )
+
+    async def list_for_admin(
+        self,
+        *,
+        assigned_admin_id: uuid.UUID | None,
+        limit: int = 15,
+    ) -> list[Order]:
+        """Последние отправленные заказы; Operator — только назначенные ему."""
+        stmt = select(Order).where(
+            Order.submitted_at.is_not(None),
+            Order.status != OrderStatus.DRAFT,
+        )
+        if assigned_admin_id is not None:
+            stmt = stmt.where(Order.assigned_admin_id == assigned_admin_id)
+        stmt = stmt.order_by(Order.created_at.desc(), Order.id.desc()).limit(limit)
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def get_notes(self, order_id: uuid.UUID, *, limit: int = 3) -> list[OrderNote]:
+        rows = list(
+            (
+                await self.session.execute(
+                    select(OrderNote)
+                    .where(OrderNote.order_id == order_id)
+                    .order_by(OrderNote.created_at.desc(), OrderNote.id.desc())
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        rows.reverse()
+        return rows
+
+    async def add_note(
+        self,
+        order_id: uuid.UUID,
+        *,
+        author_admin_id: uuid.UUID,
+        body: str,
+        now: datetime,
+    ) -> OrderNote:
+        note = OrderNote(
+            order_id=order_id,
+            author_admin_id=author_admin_id,
+            body=body,
+            created_at=now,
+        )
+        self.session.add(note)
+        await self.session.flush()
+        return note
+
+    async def add_payment_history(
+        self,
+        order_id: uuid.UUID,
+        *,
+        from_status: PaymentStatus | None,
+        to_status: PaymentStatus,
+        amount: Decimal | None,
+        actor_admin_id: uuid.UUID,
+        reason: str,
+        now: datetime,
+    ) -> None:
+        self.session.add(
+            PaymentStatusHistory(
+                order_id=order_id,
+                from_status=from_status,
+                to_status=to_status,
+                amount=amount,
+                actor_admin_id=actor_admin_id,
+                reason=reason,
+                created_at=now,
+            )
+        )
+        await self.session.flush()
 
     async def get_active_draft_for_conversation(
         self,

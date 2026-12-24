@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import httpx
@@ -60,6 +61,23 @@ class OutboxDeliverer:
         ``uncertain`` и не переотправляются.
         """
         pending_ids, uncertain = await self._prepare(update_id)
+        return await self._deliver(pending_ids, uncertain)
+
+    async def deliver_keys(self, keys: Sequence[str]) -> DeliveryReport:
+        """Доставить ``pending``-сообщения с указанными ``dedup_key``.
+
+        Используется webhook-ом: в одну доставку попадают ответы текущего
+        update и уведомления в другие чаты (администраторам, клиенту),
+        поставленные в outbox тем же обработчиком.
+        """
+        if not keys:
+            return DeliveryReport()
+        pending_ids, uncertain = await self._prepare_keys(keys)
+        return await self._deliver(pending_ids, uncertain)
+
+    async def _deliver(
+        self, pending_ids: list[uuid.UUID], uncertain: int
+    ) -> DeliveryReport:
         counters = {
             "sent": 0,
             "failed": 0,
@@ -84,6 +102,29 @@ class OutboxDeliverer:
         async with self._session_factory() as session:
             repo = OutboxRepository(session)
             rows = await repo.list_for_update(update_id)
+            pending: list[uuid.UUID] = []
+            uncertain = 0
+            for row in rows:
+                if row.status is OutboundStatus.SENDING:
+                    await repo.mark_status(
+                        row.id, OutboundStatus.UNCERTAIN, error_code="stale_sending"
+                    )
+                    logger.warning(
+                        "outbox_stale_sending_marked_uncertain",
+                        extra={"outbox_id": str(row.id)},
+                    )
+                    uncertain += 1
+                elif row.status is OutboundStatus.PENDING:
+                    pending.append(row.id)
+            await session.commit()
+        return pending, uncertain
+
+    async def _prepare_keys(
+        self, keys: Sequence[str]
+    ) -> tuple[list[uuid.UUID], int]:
+        async with self._session_factory() as session:
+            repo = OutboxRepository(session)
+            rows = await repo.list_for_keys(keys)
             pending: list[uuid.UUID] = []
             uncertain = 0
             for row in rows:

@@ -60,6 +60,34 @@ class CustomerRepository:
         ).scalar_one()
         return customer
 
+    async def ensure_customer(
+        self,
+        *,
+        telegram_user_id: int,
+        first_name: str | None = None,
+    ) -> Customer:
+        """Найти или создать клиента, не перезаписывая существующие данные."""
+        now = utc_now()
+        await self.session.execute(
+            pg_insert(Customer)
+            .values(
+                id=uuid.uuid4(),
+                telegram_user_id=telegram_user_id,
+                username=None,
+                first_name=first_name,
+                created_at=now,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=[Customer.telegram_user_id])
+        )
+        return (
+            await self.session.execute(
+                select(Customer)
+                .where(Customer.telegram_user_id == telegram_user_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
+
     async def upsert_channel(
         self,
         *,

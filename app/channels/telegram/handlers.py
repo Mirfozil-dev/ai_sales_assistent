@@ -36,6 +36,10 @@ from app.channels.telegram.keyboards import (
     product_inline_keyboard,
     review_inline_keyboard,
 )
+from app.channels.telegram.order_cards import (
+    notify_admins_customer_response,
+    notify_admins_new_order,
+)
 from app.channels.telegram.types import (
     CallbackAnswer,
     ContactContext,
@@ -44,6 +48,7 @@ from app.channels.telegram.types import (
 )
 from app.db.models.customers import LanguageSource
 from app.db.repositories.ai import ConsentRepository, KnowledgeRepository
+from app.db.repositories.callback_tokens import CallbackTokenRepository
 from app.db.repositories.catalog import ProductRepository
 from app.db.repositories.conversations import (
     ConversationMessageRepository,
@@ -76,7 +81,12 @@ from app.domain.ordering.errors import (
     OrderFlowError,
 )
 from app.domain.ordering.settings import FlowSettings
-from app.domain.ordering.statuses import FulfillmentMode, FulfillmentType, OrderStatus
+from app.domain.ordering.statuses import (
+    ActorType,
+    FulfillmentMode,
+    FulfillmentType,
+    OrderStatus,
+)
 from app.i18n.formatters import format_date, format_money
 from app.i18n.translator import FALLBACK_LOCALE, SUPPORTED_LOCALES, Translator
 from app.services.ai import (
@@ -720,6 +730,26 @@ class BotHandler:
                 token,
                 request_id=f"update:{event.update_id}",
             )
+        # Одноразовый токен из 't:<token>' приходит в event.callback_token без
+        # префикса; статические callback-кнопки всегда содержат ':'.
+        is_token = self._is_callback_token(token)
+        if is_token and contact.admin is not None:
+            # Админ работает в своём языке, даже если клиентский язык не выбран.
+            admin_locale = contact.admin.locale
+            if contact.handling_mode is HandlingMode.HUMAN:
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(
+                        text=self._t.t(admin_locale, "support.human_mode"),
+                        show_alert=True,
+                    )
+                )
+            return await self._admin.handle_token(
+                session,
+                event,
+                contact,
+                token,
+                request_id=f"update:{event.update_id}",
+            )
         if contact.admin is not None and self._admin.has_state(contact):
             contact = await self._admin.clear_state(session, contact)
         if contact.handling_mode is HandlingMode.HUMAN:
@@ -736,6 +766,8 @@ class BotHandler:
             return HandlerOutcome(callback_answer=self._stale(locale))
         if not token:
             return HandlerOutcome(callback_answer=self._stale(locale))
+        if is_token:
+            return await self._handle_order_token(session, event, contact, token, locale)
 
         if token.startswith(("ai:consent:", "privacy:ai:")):
             return await self._ai_consent_callback(session, token, contact, locale)
@@ -811,9 +843,98 @@ class BotHandler:
         if token.startswith("ff:"):
             return await self._fulfillment_callback(session, token, contact, locale)
         if token.startswith("review:"):
-            return await self._review_callback(session, token, contact, locale)
+            return await self._review_callback(
+                session, token, contact, locale, bot_id=event.bot_id
+            )
 
         return HandlerOutcome(callback_answer=self._stale(locale))
+
+    @staticmethod
+    def _is_callback_token(token: str) -> bool:
+        return bool(token) and ":" not in token and len(token) <= 16
+
+    async def _handle_order_token(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+        token: str,
+        locale: str,
+    ) -> HandlerOutcome:
+        """Клиентское принятие/отказ финальных условий по одноразовому токену."""
+        now = self._now()
+        consumed = await CallbackTokenRepository(session).consume(
+            token,
+            customer_id=contact.customer_id,
+            conversation_id=contact.conversation_id,
+            now=now,
+        )
+        if consumed is None or consumed.action not in {"order.accept", "order.decline"}:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        payload = consumed.payload
+        order_id = self._parse_order_id(payload.get("order_id"))
+        expected_version = payload.get("version")
+        if (
+            order_id is None
+            or isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+        ):
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        orders = OrderRepository(session)
+        await orders.expire_overdue(now, order_id=order_id)
+        order = await orders.get_for_update(order_id)
+        if (
+            order is None
+            or order.customer_id != contact.customer_id
+            or order.conversation_id != contact.conversation_id
+        ):
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        if order.status is OrderStatus.EXPIRED:
+            await self._save(session, contact, state=FlowState.IDLE, context={})
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[Reply(self._t.t(locale, "final.expired"), self._menu(locale))],
+            )
+        if (
+            order.status is not OrderStatus.AWAITING_CUSTOMER_ACCEPTANCE
+            or order.version != expected_version
+        ):
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        accepted = consumed.action == "order.accept"
+        target = (
+            OrderStatus.CONFIRMED if accepted else OrderStatus.DECLINED_BY_CUSTOMER
+        )
+        order.customer_responded_at = now
+        await orders.transition_status(
+            order,
+            to_status=target,
+            actor_type=ActorType.CUSTOMER,
+            actor_customer_id=contact.customer_id,
+            now=now,
+        )
+        await self._save(session, contact, state=FlowState.IDLE, context={})
+        outbox_keys = await notify_admins_customer_response(
+            session,
+            self._t,
+            order=order,
+            accepted=accepted,
+            bot_id=event.bot_id,
+        )
+        text_key = "order.confirmed" if accepted else "order.declined"
+        return HandlerOutcome(
+            callback_answer=CallbackAnswer(),
+            replies=[Reply(self._t.t(locale, text_key), self._menu(locale))],
+            outbox_keys=outbox_keys,
+        )
+
+    @staticmethod
+    def _parse_order_id(raw: Any) -> uuid.UUID | None:
+        if not raw:
+            return None
+        try:
+            return uuid.UUID(str(raw))
+        except (TypeError, ValueError):
+            return None
 
     async def _cancel_callback(
         self,
@@ -2040,6 +2161,8 @@ class BotHandler:
         token: str,
         contact: ContactContext,
         locale: str,
+        *,
+        bot_id: int,
     ) -> HandlerOutcome:
         if token not in {"review:submit", "review:edit", "review:location"}:
             return HandlerOutcome(callback_answer=self._stale(locale))
@@ -2083,7 +2206,7 @@ class BotHandler:
         # review:submit
         try:
             draft = await self._draft_or_error(session, contact, context)
-            await self._booking(session).submit_order(
+            order = await self._booking(session).submit_order(
                 order_id=draft.id,
                 customer_id=contact.customer_id,
                 conversation_id=contact.conversation_id,
@@ -2102,11 +2225,19 @@ class BotHandler:
             state=FlowState.AWAITING_ADMIN_APPROVAL,
             context=context,
         )
+        outbox_keys = await notify_admins_new_order(
+            session,
+            self._t,
+            order=order,
+            bot_id=bot_id,
+            now=self._now(),
+        )
         return HandlerOutcome(
             callback_answer=CallbackAnswer(),
             replies=[
                 Reply(self._t.t(locale, "review.sent"), self._menu(locale))
             ],
+            outbox_keys=outbox_keys,
         )
 
     async def _review_reply(

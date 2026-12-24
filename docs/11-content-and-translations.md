@@ -142,6 +142,11 @@
 | `final.expired` | Buyurtma muddati tugadi. | Срок заказа истёк. | This order has expired. | انتهت صلاحية هذا الطلب. |
 | `order.confirmed` | Buyurtma tasdiqlandi. | Заказ подтверждён. | Order confirmed. | تم تأكيد الطلب. |
 | `order.declined` | Buyurtmadan voz kechdingiz. | Вы отказались от заказа. | You declined the order. | لقد رفضت الطلب. |
+| `final.number` | Buyurtma {number} | Заказ {number} | Order {number} | الطلب {number} |
+| `final.rejected` | Administrator {number} buyurtmasini rad etdi. Sabab: {reason}. Yangi buyurtmani tugmalar orqali rasmiylashtirishingiz yoki operator bilan bog‘lanishingiz mumkin. | Администратор отклонил заказ {number}. Причина: {reason}. Вы можете оформить новый заказ кнопками или связаться с оператором. | The administrator rejected order {number}. Reason: {reason}. You can place a new order with the buttons or contact an operator. | رفض المسؤول الطلب {number}. السبب: {reason}. يمكنك تقديم طلب جديد عبر الأزرار أو التواصل مع موظف. |
+| `order.cancelled_by_admin` | Administrator {number} buyurtmasini bekor qildi. Sabab: {reason}. | Администратор отменил заказ {number}. Причина: {reason}. | The administrator cancelled order {number}. Reason: {reason}. | ألغى المسؤول الطلب {number}. السبب: {reason}. |
+| `final.terms_updated` | {number} buyurtmasining shartlari administrator tomonidan o‘zgartirildi. Yangi tasdiqlashni kuting. | Условия заказа {number} изменены администратором. Ожидайте новое подтверждение. | The terms of order {number} were changed by the administrator. Please wait for a new confirmation. | تم تغيير شروط الطلب {number} من قبل المسؤول. يرجى انتظار تأكيد جديد. |
+| `order.status_changed` | {number} buyurtmasi: {status} | Заказ {number}: {status} | Order {number}: {status} | الطلب {number}: {status} |
 
 ## 7. Статусы заказа и оплаты
 
@@ -259,6 +264,53 @@
 | `admin.admins.change_name` | Ismni o‘zgartirish | Изменить имя | Change name | تغيير الاسم |
 | `admin.admins.change_language` | Tilni o‘zgartirish | Изменить язык | Change language | تغيير اللغة |
 | `admin.admins.last_owner` | Oxirgi faol egasini o‘chirib bo‘lmaydi yoki rolini pasaytirib bo‘lmaydi. | Нельзя деактивировать или понизить последнего активного владельца. | The last active owner cannot be deactivated or demoted. | لا يمكن إلغاء تفعيل آخر مالك نشط أو خفض دوره. |
+| `admin.order.card_title` | Buyurtma {number} | Заказ {number} | Order {number} | الطلب {number} |
+| `admin.order.open` | Buyurtmani ochish | Открыть заказ | Open order | فتح الطلب |
+| `admin.order.list_title` | So‘nggi buyurtmalar | Последние заказы | Recent orders | أحدث الطلبات |
+| `admin.order.list_empty` | Hozircha buyurtmalar yo‘q. | Заказов пока нет. | There are no orders yet. | لا توجد طلبات بعد. |
+| `admin.order.new` | Yangi buyurtma {number} tekshiruvni kutmoqda. | Новый заказ {number} ждёт проверки. | New order {number} is awaiting review. | طلب جديد {number} بانتظار المراجعة. |
+| `admin.order.status` | Holat: {status} | Статус: {status} | Status: {status} | الحالة: {status} |
+| `admin.order.payment` | To‘lov: {status} | Оплата: {status} | Payment: {status} | الدفع: {status} |
+| `admin.order.item_line` | • {name} — {units} × {unit} — {total} | • {name} — {units} × {unit} — {total} | • {name} — {units} × {unit} — {total} | • {name} — {units} × {unit} — {total} |
+| `admin.order.item_line_pieces` | • {name} — {units} × {unit} ({qty} dona) — {total} | • {name} — {units} × {unit} ({qty} шт.) — {total} | • {name} — {units} × {unit} ({qty} pcs) — {total} | • {name} — {units} × {unit} ({qty} قطعة) — {total} |
+| `admin.order.subtotal` | Mahsulotlar summasi: {subtotal} | Сумма по товарам: {subtotal} | Items subtotal: {subtotal} | مجموع المنتجات: {subtotal} |
+| `admin.order.total` | Jami: {total} | Итог: {total} | Total: {total} | المجموع: {total} |
+| `admin.order.zone` | Zona: {zone} | Зона: {zone} | Zone: {zone} | المنطقة: {zone} |
+| `admin.order.fee_reason` | Sabab: {reason} | Причина: {reason} | Reason: {reason} | السبب: {reason} |
+| `admin.order.fulfillment.nasr_city` | Yetkazib berish — Nasr City | Доставка — Nasr City | Delivery — Nasr City | توصيل — مدينة نصر |
+| `admin.order.fulfillment.outside_nasr_city` | Yetkazib berish — Nasr City tashqarisida | Доставка — за пределами Nasr City | Delivery — outside Nasr City | توصيل — خارج مدينة نصر |
+| `admin.order.fulfillment.pickup` | Olib ketish | Самовывоз | Pickup | الاستلام من الفرع |
+| `admin.order.estimate` | Nasr City bo‘yicha taxminiy narx: {fee}. Jami summaga kirmaydi. | Ориентир по Nasr City: примерно {fee}. В итог не входит. | Nasr City guide price: approx. {fee}. Not included in the total. | السعر التقريبي داخل مدينة نصر: حوالي {fee}. لا يدخل في المجموع. |
+| `admin.order.notes` | Izohlar: | Заметки: | Notes: | ملاحظات: |
+| `admin.order.assigned` | Ishda: {name} | В работе: {name} | Assigned to: {name} | المسؤول: {name} |
+| `admin.order.note` | Izoh | Заметка | Note | ملاحظة |
+| `admin.order.takeover` | Ishga olish | Взять в работу | Take in work | أخذ الطلب |
+| `admin.order.cancel` | Buyurtmani bekor qilish | Отменить заказ | Cancel order | إلغاء الطلب |
+| `admin.order.refresh` | Yangilash | Обновить | Refresh | تحديث |
+| `admin.order.note_prompt` | Izoh matnini kiriting (1000 belgigacha): | Введите текст заметки (до 1000 символов): | Enter the note text (up to 1000 characters): | أدخل نص الملاحظة (حتى 1000 حرف): |
+| `admin.order.fee_prompt` | Yetkazib berish narxini EGP da kiriting (manfiy bo‘lmagan son, nuqtadan keyin ikki xona, masalan 100.00): | Введите стоимость доставки в EGP (неотрицательное число, две цифры после точки, например 100.00): | Enter the delivery fee in EGP (a non-negative number with two decimal places, e.g. 100.00): | أدخل رسوم التوصيل بالجنيه المصري (رقم غير سالب بخانتين عشريتين، مثل 100.00): |
+| `admin.order.fee_reason_prompt` | Yetkazib berish narxi uchun sabab yoki izoh kiriting: | Укажите причину или комментарий к цене доставки: | Enter a reason or comment for the delivery fee: | أدخل سببًا أو تعليقًا على رسوم التوصيل: |
+| `admin.order.reject_prompt` | Buyurtmani rad etish sababini kiriting: | Укажите причину отклонения заказа: | Enter the reason for rejecting the order: | أدخل سبب رفض الطلب: |
+| `admin.order.cancel_prompt` | Buyurtmani bekor qilish sababini kiriting: | Укажите причину отмены заказа: | Enter the reason for cancelling the order: | أدخل سبب إلغاء الطلب: |
+| `admin.order.refund_prompt` | Pulni qaytarish sababini kiriting: | Укажите причину возврата денег: | Enter the reason for the refund: | أدخل سبب استرداد المبلغ: |
+| `admin.order.change_delivery_title` | Yangi qabul qilish usuli yoki zonani tanlang: | Выберите новый способ получения или зону: | Choose the new fulfillment method or zone: | اختر طريقة الاستلام أو المنطقة الجديدة: |
+| `admin.order.change_delivery_reason_prompt` | Qabul qilish usuli yoki zonani o‘zgartirish sababini kiriting: | Укажите причину изменения способа получения или зоны: | Enter the reason for changing the fulfillment method or zone: | أدخل سبب تغيير طريقة الاستلام أو المنطقة: |
+| `admin.order.invalid_fee` | Yetkazib berish narxi noto‘g‘ri. EGP da manfiy bo‘lmagan sonni nuqtadan keyin ikki xona bilan kiriting. | Некорректная стоимость доставки. Введите неотрицательное число в EGP с двумя знаками после точки. | Invalid delivery fee. Enter a non-negative number in EGP with two decimal places. | رسوم التوصيل غير صالحة. أدخل رقمًا غير سالب بالجنيه المصري بخانتين عشريتين. |
+| `admin.order.invalid_reason` | Sabab bo‘sh bo‘lmasligi va 500 belgidan oshmasligi kerak. | Причина должна быть непустой и не длиннее 500 символов. | The reason must not be empty or longer than 500 characters. | يجب ألا يكون السبب فارغًا أو أطول من 500 حرف. |
+| `admin.order.invalid_note` | Izoh bo‘sh bo‘lmasligi va 1000 belgidan oshmasligi kerak. | Заметка должна быть непустой и не длиннее 1000 символов. | The note must not be empty or longer than 1000 characters. | يجب ألا تكون الملاحظة فارغة أو أطول من 1000 حرف. |
+| `admin.order.delivery_requires_location` | Olib ketishdan yetkazib berishga o‘tish faqat mijoz yangi geolokatsiya yuborgandan keyin mumkin. | Переход с самовывоза на доставку возможен только после новой геолокации клиента. | Switching from pickup to delivery is possible only after the customer sends a new location. | التحويل من الاستلام من الفرع إلى التوصيل ممكن فقط بعد إرسال العميل موقعًا جديدًا. |
+| `admin.order.nothing_to_change` | Hech narsa o‘zgarmadi: xuddi shu qabul qilish usuli yoki zona tanlangan. | Ничего не изменилось: выбран тот же способ получения или зона. | Nothing changed: the same fulfillment method or zone is selected. | لم يتغير شيء: تم اختيار نفس طريقة الاستلام أو المنطقة. |
+| `admin.order.paid_too_early` | To‘lovni faqat buyurtma tayyor bo‘lgandan yoki naqd pul olingandan keyin belgilash mumkin. | Отметить оплату можно только после готовности заказа или получения наличных. | Payment can be marked only after the order is ready or cash is received. | يمكن تحديد الدفع فقط بعد جهوزية الطلب أو استلام النقد. |
+| `admin.order.already_paid` | Buyurtma allaqachon to‘langan deb belgilangan. | Заказ уже отмечен оплаченным. | The order is already marked as paid. | تم تحديد الطلب كمدفوع بالفعل. |
+| `admin.order.not_paid` | Pulni qaytarish faqat «to‘langan» belgisidan keyin mumkin. | Возврат возможен только после отметки «оплачено». | A refund is possible only after the order is marked as paid. | الاسترداد ممكن فقط بعد تحديد الطلب كمدفوع. |
+| `admin.order.advance.in_preparation` | Tayyorlashni boshlash | Начать приготовление | Start preparation | بدء التحضير |
+| `admin.order.advance.ready` | Buyurtma tayyor | Заказ готов | Order is ready | الطلب جاهز |
+| `admin.order.advance.out_for_delivery` | Yetkazib berishga topshirish | Передать в доставку | Out for delivery | إرسال للتوصيل |
+| `admin.order.advance.completed_pickup` | Buyurtma berildi | Заказ выдан | Order handed over | تم تسليم الطلب |
+| `admin.order.advance.completed_delivery` | Yetkazib berildi | Доставлен | Delivered | تم التوصيل |
+| `admin.order.customer_accepted` | Mijoz {number} buyurtmasini qabul qildi. Holat: {status}. | Клиент принял заказ {number}. Статус: {status}. | The customer accepted order {number}. Status: {status}. | قبل العميل الطلب {number}. الحالة: {status}. |
+| `admin.order.customer_declined` | Mijoz {number} buyurtmasidan voz kechdi. Holat: {status}. | Клиент отказался от заказа {number}. Статус: {status}. | The customer declined order {number}. Status: {status}. | رفض العميل الطلب {number}. الحالة: {status}. |
+| `admin.order.revise` | Qayta ko‘rib chiqish | Пересмотреть | Revise | مراجعة |
 
 ## 10. Что проверить бизнесу перед запуском
 

@@ -40,6 +40,8 @@ TABLES_TO_TRUNCATE = (
     "knowledge_translations",
     "knowledge_entries",
     "business_settings",
+    "order_notes",
+    "payment_status_history",
     "order_status_history",
     "order_items",
     "orders",
@@ -412,8 +414,12 @@ async def test_admin_menu_and_actions_are_filtered_by_role(clean_db: Database) -
             t.t("en", "admin.access_denied"),
             t.t("en", "error.stale_button"),
         }
-    # Раздел, доступный роли, но ещё не реализованный, отвечает alert-ом.
+    # Раздел «Заказы» реализован: operator видит пустой список назначенных.
     replies, answers = await operator_driver.cb("adm:orders")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "admin.order.list_empty")
+    # Раздел, доступный роли, но ещё не реализованный, отвечает alert-ом.
+    replies, answers = await operator_driver.cb("adm:tickets")
     assert replies == []
     assert answers[0]["text"] == t.t("en", "admin.section_unavailable")
 
