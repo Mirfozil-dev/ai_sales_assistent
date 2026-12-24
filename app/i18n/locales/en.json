@@ -6,6 +6,7 @@
   "language.ar": "العربية",
   "welcome": "Hello! You can place an order using the buttons below. You can change the language at any time.",
   "language.changed": "Language changed.",
+  "welcome.ai_hint": "You can tap a button or write a message — AI will answer free-text messages.",
   "menu.order": "Order",
   "menu.catalog": "Menu",
   "menu.orders": "My orders",

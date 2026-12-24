@@ -722,6 +722,84 @@ async def test_consent_revoke_via_privacy(clean_db: Database) -> None:
     assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept", "nav:menu"]
 
 
+async def test_language_selected_message_mentions_ai_and_accepts_button_or_text(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="other", confidence=0.95),
+        last_usage=(10, 3),
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8030
+    driver = Driver(processor, messaging, chat_id)
+
+    await driver.text("/start")
+    replies, answers = await driver.cb("lang:en")
+    assert answers[0]["text"] is None
+    assert replies[0].text == (
+        t.t("en", "welcome") + "\n\n" + t.t("en", "welcome.ai_hint")
+    )
+    assert callbacks(replies[0].reply_markup) == [
+        "menu:order",
+        "menu:catalog",
+        "menu:orders",
+        "menu:language",
+        "menu:support",
+        "menu:about",
+    ]
+
+    # Кнопка меню работает сразу после выбора языка.
+    replies, answers = await driver.cb("menu:order")
+    assert answers[0]["text"] is None
+    assert replies[0].text.startswith(t.t("en", "catalog.title"))
+
+    # И свободный текст после выбора языка обрабатывает AI (после согласия).
+    replies = await driver.text("tell me about samosa")
+    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
+    assert provider.extract_calls == []
+    await driver.cb("ai:consent:accept")
+    replies = await driver.text("tell me about samosa")
+    assert replies[0].text == t.t("en", "ai.not_understood")
+    assert len(provider.extract_calls) == 1
+
+    # Смена языка уже выбравшим клиентом тоже напоминает про кнопки и AI.
+    replies, answers = await driver.cb("lang:ru")
+    assert answers[0]["text"] is None
+    assert replies[0].text == (
+        t.t("ru", "language.changed") + "\n\n" + t.t("ru", "welcome.ai_hint")
+    )
+    replies, answers = await driver.cb("lang:ru")  # язык уже тот же — сообщение то же
+    assert answers[0]["text"] is None
+
+
+async def test_language_selected_message_without_ai_does_not_mention_ai(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    processor = build_ai_processor(
+        clean_db,
+        messaging,
+        [],
+        settings=make_settings(ai_enabled=False),
+    )
+    chat_id = 8031
+    driver = Driver(processor, messaging, chat_id)
+
+    await driver.text("/start")
+    replies, answers = await driver.cb("lang:en")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "welcome")
+    assert "AI" not in replies[0].text
+
+    replies = await driver.text("hello")
+    assert replies[0].text == t.t("en", "error.ai_unavailable")
+    replies, answers = await driver.cb("lang:ru")
+    assert replies[0].text == t.t("ru", "language.changed")
+
+
 # ---------- Redaction и запрет PII ----------
 
 

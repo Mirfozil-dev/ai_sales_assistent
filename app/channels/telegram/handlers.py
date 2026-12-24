@@ -349,12 +349,12 @@ class BotHandler:
             if contact.flow_state is FlowState.ENTERING_LOCATION:
                 return HandlerOutcome(
                     replies=[
-                        Reply(self._t.t(locale, "welcome"), remove_keyboard()),
+                        Reply(self._welcome_text(locale), remove_keyboard()),
                         Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
                     ]
                 )
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "welcome"), self._menu(locale))]
+                replies=[Reply(self._welcome_text(locale), self._menu(locale))]
             )
         if command == "menu":
             await self._reset_flow(
@@ -367,12 +367,12 @@ class BotHandler:
             if contact.flow_state is FlowState.ENTERING_LOCATION:
                 return HandlerOutcome(
                     replies=[
-                        Reply(self._t.t(locale, "welcome"), remove_keyboard()),
+                        Reply(self._welcome_text(locale), remove_keyboard()),
                         Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
                     ]
                 )
             return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "welcome"), self._menu(locale))]
+                replies=[Reply(self._welcome_text(locale), self._menu(locale))]
             )
         if command == "order":
             return await self._continue_order(session, contact, locale)
@@ -831,6 +831,14 @@ class BotHandler:
         return []
 
     # ---------- AI: согласие, свободный текст, /privacy ----------
+
+    def _welcome_text(self, locale: str) -> str:
+        """Приветствие; при подключённом AI подсказываем про свободный текст."""
+        base = self._t.t(locale, "welcome")
+        cfg = self._ai_config
+        if cfg is not None and cfg.available:
+            return f"{base}\n\n{self._t.t(locale, 'welcome.ai_hint')}"
+        return base
 
     def _localized_providers(self, locale: str) -> str:
         cfg = self._ai_config
@@ -2132,7 +2140,7 @@ class BotHandler:
                 callback_answer=CallbackAnswer(),
                 replies=[
                     Reply(
-                        self._t.t(code, "welcome"),
+                        self._welcome_text(code),
                         main_menu_keyboard(self._t, code, include_about=True),
                     )
                 ],
@@ -2153,9 +2161,13 @@ class BotHandler:
                 ),
             ]
         else:
+            changed_text = self._t.t(code, "language.changed")
+            cfg = self._ai_config
+            if cfg is not None and cfg.available:
+                changed_text = f"{changed_text}\n\n{self._t.t(code, 'welcome.ai_hint')}"
             replies = [
                 Reply(
-                    self._t.t(code, "language.changed"),
+                    changed_text,
                     main_menu_keyboard(self._t, code, include_about=True),
                 )
             ]
