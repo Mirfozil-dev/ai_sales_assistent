@@ -252,8 +252,6 @@
 | `admin.order.refund` | Pulni qaytarish | Возврат | Refund | استرداد |
 | `admin.juice_today.open` | Bugun uchun ochish | Открыть на сегодня | Open for today | فتح لليوم |
 | `admin.juice_today.qty` | Litr miqdorini kiriting | Введите количество литров | Enter quantity in liters | أدخل الكمية باللترات |
-| `admin.calendar.open` | Sanani ochish | Открыть дату | Open date | فتح التاريخ |
-| `admin.calendar.close` | Sanani yopish | Закрыть дату | Close date | إغلاق التاريخ |
 | `admin.calendar.max_orders` | Kunlik buyurtmalar limiti | Дневной лимит заказов | Daily order limit | الحد اليومي للطلبات |
 | `admin.section_unavailable` | Bu bo‘lim hozircha ishlab chiqilmoqda. | Этот раздел пока в разработке. | This section is coming soon. | هذا القسم قيد التطوير حاليًا. |
 | `admin.access_denied` | Bu amal uchun ruxsat yo‘q. | Недостаточно прав для этого действия. | You do not have permission to do this. | ليس لديك صلاحية لهذا الإجراء. |
@@ -424,7 +422,71 @@
 | `admin.delivery.invalid_text` | Matn bo‘sh bo‘lmasligi va 500 belgidan oshmasligi kerak. | Текст не должен быть пустым или длиннее 500 символов. | The text must not be empty or longer than 500 characters. | يجب ألا يكون النص فارغًا أو أطول من 500 حرف. |
 | `admin.delivery.saved` | Saqlandi. | Сохранено. | Saved. | تم الحفظ. |
 
-## 11. Что проверить бизнесу перед запуском
+## 11. Администрирование календаря и сока на сегодня
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `admin.calendar.month_title` | Kalendar: {month} | Календарь: {month} | Calendar: {month} | التقويم: {month} |
+| `admin.calendar.month_card` | Belgilar: ✓ — ochiq, × — yopiq, ! — to‘lib ketgan, · — ochilmagan | Легенда: ✓ — открыта, × — закрыта, ! — переполнена, · — не открыта | Legend: ✓ — open, × — closed, ! — overbooked, · — not opened | الرموز: ✓ — مفتوح، × — مغلق، ! — ممتلئ، · — غير مفتوح |
+| `admin.calendar.card_title` | Sana: {date} ({tz}) | Дата: {date} ({tz}) | Date: {date} ({tz}) | التاريخ: {date} ({tz}) |
+| `admin.calendar.status` | Holat: {status} | Статус: {status} | Status: {status} | الحالة: {status} |
+| `admin.calendar.status_open` | ochiq | открыта | open | مفتوح |
+| `admin.calendar.status_closed` | yopiq | закрыта | closed | مغلق |
+| `admin.calendar.status_none` | ochilmagan | не открыта | not opened | غير مفتوح |
+| `admin.calendar.max_orders_line` | Kunlik buyurtmalar limiti: {max} | Дневной лимит заказов: {max} | Daily order limit: {max} | الحد اليومي للطلبات: {max} |
+| `admin.calendar.max_orders_unset` | belgilanmagan | не задан | not set | غير محدد |
+| `admin.calendar.active_orders_line` | Faol buyurtmalar: {count} | Активных заказов: {count} | Active orders: {count} | الطلبات النشطة: {count} |
+| `admin.calendar.overbooked_warning` | Diqqat: faol buyurtmalar kunlik limitdan ko‘p. Yangi bronlar bloklanadi, mavjud buyurtmalar bekor qilinmaydi. | Внимание: активных заказов больше дневного лимита. Новые брони блокируются, существующие заказы не отменяются. | Warning: active orders exceed the daily limit. New bookings are blocked; existing orders are not cancelled. | تنبيه: الطلبات النشطة تتجاوز الحد اليومي. الحجوزات الجديدة محظورة والطلبات الحالية لا تُلغى. |
+| `admin.calendar.product_overbooked_warning` | {product}: band {used} limitdan {limit} ko‘p. Yangi bronlar bloklanadi, mavjud buyurtmalar bekor qilinmaydi. | {product}: занято {used} больше лимита {limit}. Новые брони блокируются, существующие заказы не отменяются. | {product}: used {used} exceeds the limit {limit}. New bookings are blocked; existing orders are not cancelled. | {product}: المحجوز {used} يتجاوز الحد {limit}. الحجوزات الجديدة محظورة والطلبات الحالية لا تُلغى. |
+| `admin.calendar.product_limits_title` | Sana uchun mahsulot limitlari (oldindan buyurtma): | Лимиты товаров на дату (предзаказ): | Product limits for the date (preorder): | حدود المنتجات لهذا التاريخ (طلب مسبق): |
+| `admin.calendar.product_limit_line` | • {product}: limit {limit}, band {used} | • {product}: лимит {limit}, занято {used} | • {product}: limit {limit}, used {used} | • {product}: الحد {limit}، المحجوز {used} |
+| `admin.calendar.no_limit` | limitsiz | без лимита | no limit | بلا حد |
+| `admin.calendar.deadline_line` | Qabul muddati (deadline): {value} | Дедлайн приёма: {value} | Order deadline: {value} | آخر موعد للطلب: {value} |
+| `admin.calendar.deadline_none` | belgilanmagan | не задан | not set | غير محدد |
+| `admin.calendar.note_line` | Izoh: {value} | Заметка: {value} | Note: {value} | ملاحظة: {value} |
+| `admin.calendar.note_none` | yo‘q | нет | none | لا توجد |
+| `admin.calendar.edit_max_orders` | Kunlik buyurtmalar limiti | Дневной лимит заказов | Daily order limit | الحد اليومي للطلبات |
+| `admin.calendar.edit_product_limit` | Limit: {product} | Лимит: {product} | Limit: {product} | الحد: {product} |
+| `admin.calendar.edit_deadline` | Qabul muddati | Дедлайн приёма | Order deadline | آخر موعد للطلب |
+| `admin.calendar.edit_note` | Izoh | Заметка | Note | ملاحظة |
+| `admin.calendar.bulk_button` | Butun oyni ochish | Открыть весь месяц | Open the whole month | فتح الشهر كله |
+| `admin.calendar.prompt_max_orders` | {date} sanasi uchun kunlik buyurtmalar limitini kiriting (0 dan boshlab butun son): | Введите дневной лимит заказов на {date} (целое число от 0): | Enter the daily order limit for {date} (integer from 0): | أدخل الحد اليومي للطلبات لتاريخ {date} (عدد صحيح من 0): |
+| `admin.calendar.prompt_product_limit` | {date} sanasi uchun «{product}» limitini kiriting (0 dan boshlab butun son; samsa donada, sharbat litrda) yoki limitni olib tashlash uchun «-»: | Введите лимит для «{product}» на {date} (целое число от 0; для самсы в штуках, для сока в литрах) или «-», чтобы снять лимит: | Enter the limit for “{product}” on {date} (integer from 0; samosa in pieces, juice in litres) or “-” to remove the limit: | أدخل حد «{product}» لتاريخ {date} (عدد صحيح من 0؛ السمبوسة بالقطعة والعصير باللتر) أو «-» لإزالة الحد: |
+| `admin.calendar.prompt_deadline` | {date} sanasi uchun qabul muddatini Africa/Cairo vaqti bilan SS:MM ko‘rinishida kiriting (masalan, 20:00) yoki muddatni olib tashlash uchun «-»: | Введите дедлайн приёма на {date} по времени Africa/Cairo в формате ЧЧ:ММ (например, 20:00) или «-», чтобы снять дедлайн: | Enter the order deadline for {date} in Africa/Cairo time as HH:MM (e.g. 20:00) or “-” to remove the deadline: | أدخل آخر موعد للطلب لتاريخ {date} بتوقيت Africa/Cairo بصيغة HH:MM (مثل 20:00) أو «-» لإزالة الموعد: |
+| `admin.calendar.prompt_note` | {date} sanasiga izoh kiriting (255 belgigacha) yoki o‘chirish uchun «-»: | Введите заметку к дате {date} (до 255 символов) или «-», чтобы удалить: | Enter a note for {date} (up to 255 characters) or “-” to delete it: | أدخل ملاحظة لتاريخ {date} (حتى 255 حرفًا) أو «-» لحذفها: |
+| `admin.calendar.prompt_bulk` | {month} oyining barcha kunlarini ochish? Kunlik buyurtmalar limitini kiriting (1 dan boshlab butun son): | Открыть все дни месяца {month}? Введите дневной лимит заказов (целое число от 1): | Open all days of {month}? Enter the daily order limit (integer from 1): | فتح جميع أيام {month}؟ أدخل الحد اليومي للطلبات (عدد صحيح من 1): |
+| `admin.calendar.invalid_number` | Ruxsat etilgan oraliqda butun son kiriting. | Введите целое число в допустимых пределах. | Enter an integer within the allowed range. | أدخل عددًا صحيحًا ضمن النطاق المسموح. |
+| `admin.calendar.invalid_date` | Sana yoki vaqt noto‘g‘ri. Africa/Cairo vaqti bilan SS:MM yoki «-» dan foydalaning. | Некорректная дата или время. Используйте ЧЧ:ММ по времени Africa/Cairo или «-». | Invalid date or time. Use HH:MM in Africa/Cairo time or “-”. | التاريخ أو الوقت غير صحيح. استخدم HH:MM بتوقيت Africa/Cairo أو «-». |
+| `admin.calendar.invalid_text` | Matn bo‘sh bo‘lmasligi va 255 belgidan oshmasligi kerak. | Текст не должен быть пустым или длиннее 255 символов. | The text must not be empty or longer than 255 characters. | يجب ألا يكون النص فارغًا أو أطول من 255 حرفًا. |
+| `admin.calendar.saved` | Saqlandi. | Сохранено. | Saved. | تم الحفظ. |
+| `admin.calendar.bulk_saved` | Oy ochildi: sanalar — {count}. | Месяц открыт: дат — {count}. | Month opened: dates — {count}. | تم فتح الشهر: عدد الأيام — {count}. |
+| `admin.calendar.active_orders_warning` | Sanada faol buyurtmalar bor ({count}). Yopish yangi bronlarni bloklaydi, mavjud buyurtmalar bekor qilinmaydi. Yopishni tasdiqlang. | На дате есть активные заказы ({count}). Закрытие заблокирует новые брони, существующие заказы не отменятся. Подтвердите закрытие. | This date has active orders ({count}). Closing blocks new bookings; existing orders are not cancelled. Confirm closing. | يوجد على هذا التاريخ طلبات نشطة ({count}). الإغلاق يحظر الحجوزات الجديدة والطلبات الحالية لا تُلغى. أكّد الإغلاق. |
+| `admin.calendar.confirm_close` | Baribir yopish | Закрыть всё равно | Close anyway | إغلاق على أي حال |
+| `admin.calendar.open_first` | Avval sanani oching. | Сначала откройте дату. | Open the date first. | افتح التاريخ أولًا. |
+| `admin.calendar.out_of_horizon` | Bu oyda oldindan buyurtma gorizonti ichida sanalar yo‘q. | В этом месяце нет дат в пределах горизонта предзаказа. | No dates within the preorder horizon in this month. | لا توجد تواريخ ضمن أفق الطلب المسبق في هذا الشهر. |
+| `admin.calendar.product.samosa_beef` | Mol go‘shtli samsa | Самса с говядиной | Beef samosa | سمبوسة باللحم |
+| `admin.calendar.product.samosa_chicken` | Tovuq go‘shtli samsa | Самса с курицей | Chicken samosa | سمبوسة بالدجاج |
+| `admin.calendar.product.tomato_juice_1l` | Pomidor sharbati 1 l | Томатный сок 1 л | Tomato juice 1 l | عصير طماطم 1 لتر |
+| `admin.juice.title` | Bugungi sharbat ({date}, {tz}) | Сок на сегодня ({date}, {tz}) | Juice for today ({date}, {tz}) | عصير اليوم ({date}, {tz}) |
+| `admin.juice.status_line` | Mavjudligi: {value} | Наличие: {value} | Availability: {value} | التوفر: {value} |
+| `admin.juice.status_open` | ochiq | открыто | open | مفتوح |
+| `admin.juice.status_closed` | yopiq | закрыто | closed | مغلق |
+| `admin.juice.qty_line` | Ochilgan litrlar: {value} | Открыто литров: {value} | Litres opened: {value} | اللترات المفتوحة: {value} |
+| `admin.juice.qty_none` | belgilanmagan | не задано | not set | غير محدد |
+| `admin.juice.occupied_line` | Faol buyurtmalar band qilgan: {value} l | Занято активными заказами: {value} л | Reserved by active orders: {value} l | المحجوز بالطلبات النشطة: {value} لتر |
+| `admin.juice.free_line` | Bo‘sh: {value} l | Свободно: {value} л | Free: {value} l | المتاح: {value} لتر |
+| `admin.juice.overbooked_warning` | Diqqat: band qilingan miqdor ochilgan miqdordan ko‘p. Bugungi yangi buyurtmalar bloklanadi, mavjud buyurtmalar bekor qilinmaydi. | Внимание: занято больше открытого количества. Новые заказы на сегодня блокируются, существующие заказы не отменяются. | Warning: reserved quantity exceeds the opened quantity. New orders for today are blocked; existing orders are not cancelled. | تنبيه: المحجوز أكثر من الكمية المفتوحة. الطلبات الجديدة لعام اليوم محظورة والطلبات الحالية لا تُلغى. |
+| `admin.juice.open_button` | Mavjudlikni ochish | Открыть наличие | Open availability | فتح التوفر |
+| `admin.juice.close_button` | Mavjudlikni yopish | Закрыть наличие | Close availability | إغلاق التوفر |
+| `admin.juice.qty_button` | Litrlar miqdorini o‘zgartirish | Изменить количество литров | Change litres | تغيير عدد اللترات |
+| `admin.juice.prompt_qty` | Bugungi sharbatning umumiy miqdorini litrda kiriting (0 dan boshlab butun son): | Введите общее количество сока на сегодня в литрах (целое число от 0): | Enter the total juice quantity for today in litres (integer from 0): | أدخل إجمالي كمية العصير لهذا اليوم باللتر (عدد صحيح من 0): |
+| `admin.juice.prompt_open_qty` | Mavjudlikni ochish uchun bugungi sharbat miqdorini litrda kiriting (1 dan boshlab butun son): | Введите количество сока на сегодня в литрах (целое число от 1), чтобы открыть наличие: | Enter the juice quantity for today in litres (integer from 1) to open availability: | أدخل كمية العصير لهذا اليوم باللتر (عدد صحيح من 1) لفتح التوفر: |
+| `admin.juice.invalid_number` | Ruxsat etilgan oraliqda butun son kiriting. | Введите целое число в допустимых пределах. | Enter an integer within the allowed range. | أدخل عددًا صحيحًا ضمن النطاق المسموح. |
+| `admin.juice.confirm_lower` | Yangi miqdor ({qty} l) band qilinganidan ({occupied} l) kam. Mavjud buyurtmalar bekor qilinmaydi, qoldiq bo‘shaguncha yangi bronlar bloklanadi. O‘zgartirishni tasdiqlang. | Новое количество ({qty} л) меньше занятого ({occupied} л). Существующие заказы не отменятся, новые брони будут заблокированы до освобождения остатка. Подтвердите изменение. | The new quantity ({qty} l) is less than reserved ({occupied} l). Existing orders are not cancelled, and new bookings are blocked until the stock is freed. Confirm the change. | الكمية الجديدة ({qty} لتر) أقل من المحجوز ({occupied} لتر). الطلبات الحالية لا تُلغى، وستُحظر الحجوزات الجديدة حتى تحرير الكمية. أكّد التغيير. |
+| `admin.juice.confirm` | Tasdiqlash | Подтвердить | Confirm | تأكيد |
+| `admin.juice.saved` | Saqlandi. | Сохранено. | Saved. | تم الحفظ. |
+
+## 12. Что проверить бизнесу перед запуском
 
 1. Узбекские названия и написание (`Mol go‘shtli`, `Tovuq go‘shtli`, `samsa`/`somса`) — носителем языка.
 2. Арабские формулировки и RTL на iOS/Android/Desktop; не заменять `EGP` и латинские плейсхолдеры.

@@ -11,19 +11,26 @@ from __future__ import annotations
 import html
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.base import InboundEvent
 from app.channels.telegram.keyboards import (
     ADMIN_ADMINS_LIST,
+    ADMIN_CALENDAR_CALLBACK,
+    ADMIN_CALENDAR_NOOP,
+    ADMIN_CALENDAR_PREFIX,
     ADMIN_CATALOG_CALLBACK,
     ADMIN_CATALOG_PREFIX,
     ADMIN_DELIVERY_CALLBACK,
     ADMIN_DELIVERY_PREFIX,
+    ADMIN_JUICE_CALLBACK,
+    ADMIN_JUICE_PREFIX,
     ADMIN_MENU_BACK,
+    CALENDAR_PRODUCT_BY_CODE,
     LANGUAGE_BUTTON_ORDER,
     LANGUAGE_FLAGS,
     ORDER_CALLBACK_PREFIX,
@@ -31,8 +38,11 @@ from app.channels.telegram.keyboards import (
     TICKETS_LIST_CALLBACK,
     admin_admin_detail_keyboard,
     admin_admins_list_keyboard,
+    admin_calendar_date_keyboard,
+    admin_calendar_month_keyboard,
     admin_catalog_list_keyboard,
     admin_delivery_keyboard,
+    admin_juice_keyboard,
     admin_menu_keyboard,
     admin_options_keyboard,
     admin_order_delivery_keyboard,
@@ -67,11 +77,12 @@ from app.db.repositories.callback_tokens import CallbackTokenRepository
 from app.db.repositories.conversations import ConversationRepository
 from app.db.repositories.support import AdminReplySessionRepository
 from app.domain.admins.permissions import Permission, permissions_for
+from app.domain.calendar.month import month_title
 from app.domain.common.timeutils import utc_now
 from app.domain.conversations.states import FlowState, HandlingMode
 from app.domain.delivery.rules import PricingMode
 from app.domain.ordering.statuses import FulfillmentType, OrderStatus, PaymentStatus
-from app.i18n.formatters import format_money
+from app.i18n.formatters import format_date, format_money
 from app.i18n.translator import SUPPORTED_LOCALES, Translator
 from app.services.admins import (
     ADMIN_ALREADY_EXISTS,
@@ -90,6 +101,25 @@ from app.services.admins import (
     AdminRecord,
     AdminService,
     validate_display_name,
+)
+from app.services.calendar_admin import (
+    CALENDAR_ACTIVE_ORDERS,
+    CALENDAR_FORBIDDEN,
+    CALENDAR_INVALID_DATE,
+    CALENDAR_INVALID_NUMBER,
+    CALENDAR_INVALID_TEXT,
+    CALENDAR_NOT_FOUND,
+    CALENDAR_OUT_OF_HORIZON,
+    CALENDAR_STALE,
+    JUICE_CONFIRM_REQUIRED,
+    JUICE_NEEDS_QTY,
+    MAX_JUICE_QTY,
+    CalendarAdminError,
+    CalendarAdminService,
+    CalendarDateView,
+    JuiceTodayAdminService,
+    JuiceTodayView,
+    parse_calendar_int,
 )
 from app.services.config_admin import (
     CONFIG_FORBIDDEN,
@@ -288,6 +318,38 @@ CATALOG_TEXT_STEPS: frozenset[str] = frozenset(
 DELIVERY_TEXT_STEPS: frozenset[str] = frozenset(
     {"delivery_estimate", "delivery_pickup_address", "delivery_pickup_hours"}
 )
+CALENDAR_ERROR_KEYS: dict[str, str] = {
+    CALENDAR_FORBIDDEN: "admin.access_denied",
+    CALENDAR_NOT_FOUND: "admin.calendar.open_first",
+    CALENDAR_INVALID_NUMBER: "admin.calendar.invalid_number",
+    CALENDAR_INVALID_DATE: "admin.calendar.invalid_date",
+    CALENDAR_INVALID_TEXT: "admin.calendar.invalid_text",
+    CALENDAR_ACTIVE_ORDERS: "admin.calendar.active_orders_warning",
+    CALENDAR_OUT_OF_HORIZON: "admin.calendar.out_of_horizon",
+    CALENDAR_STALE: "error.stale_button",
+}
+JUICE_ERROR_KEYS: dict[str, str] = {
+    CALENDAR_FORBIDDEN: "admin.access_denied",
+    CALENDAR_NOT_FOUND: "error.stale_button",
+    CALENDAR_INVALID_NUMBER: "admin.juice.invalid_number",
+    JUICE_CONFIRM_REQUIRED: "admin.juice.confirm_lower",
+    JUICE_NEEDS_QTY: "error.stale_button",
+}
+CALENDAR_FIELD_PROMPTS: dict[str, tuple[str, str]] = {
+    "m": ("max_orders", "admin.calendar.prompt_max_orders"),
+    "d": ("deadline", "admin.calendar.prompt_deadline"),
+    "n": ("note", "admin.calendar.prompt_note"),
+}
+CALENDAR_TEXT_STEPS: frozenset[str] = frozenset(
+    {
+        "calendar_max_orders",
+        "calendar_product_limit",
+        "calendar_deadline",
+        "calendar_note",
+        "calendar_bulk",
+    }
+)
+JUICE_TEXT_STEPS: frozenset[str] = frozenset({"juice_qty"})
 
 
 class AdminHandler:
@@ -604,6 +666,16 @@ class AdminHandler:
                 session, contact, admin, state, text, request_id=request_id
             )
 
+        if step in CALENDAR_TEXT_STEPS:
+            return await self._calendar_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+
+        if step in JUICE_TEXT_STEPS:
+            return await self._juice_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+
         if step in ORDER_TEXT_STEPS:
             return await self._order_text(
                 session, contact, admin, state, text, request_id=request_id
@@ -678,6 +750,22 @@ class AdminHandler:
                     callback_answer=self._alert(locale, "admin.access_denied")
                 )
             return await self._delivery_callback(
+                session, contact, admin, token, request_id=request_id
+            )
+        if token == ADMIN_CALENDAR_CALLBACK or token.startswith(ADMIN_CALENDAR_PREFIX):
+            if Permission.CALENDAR_MANAGE not in perms:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.access_denied")
+                )
+            return await self._calendar_callback(
+                session, contact, admin, token, request_id=request_id
+            )
+        if token == ADMIN_JUICE_CALLBACK or token.startswith(ADMIN_JUICE_PREFIX):
+            if Permission.READY_STOCK_MANAGE not in perms:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.access_denied")
+                )
+            return await self._juice_callback(
                 session, contact, admin, token, request_id=request_id
             )
         if token in SECTION_REQUIREMENTS:
@@ -1693,6 +1781,852 @@ class AdminHandler:
         return HandlerOutcome(
             replies=[Reply(self._t.t(locale, "admin.delivery.saved"))]
         )
+
+    # ---------- Календарь предзаказов ----------
+
+    def _calendar_error_key(self, code: str) -> str:
+        return CALENDAR_ERROR_KEYS.get(code, "error.stale_button")
+
+    def _juice_error_key(self, code: str) -> str:
+        return JUICE_ERROR_KEYS.get(code, "error.stale_button")
+
+    @staticmethod
+    def _parse_iso_date(raw: Any) -> date | None:
+        if not isinstance(raw, str):
+            return None
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _parse_month(raw: str) -> tuple[int, int] | None:
+        parts = raw.split("-")
+        if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            return None
+        year, month = int(parts[0]), int(parts[1])
+        if year < 2000 or year > 2100 or month < 1 or month > 12:
+            return None
+        return year, month
+
+    def _calendar_product_label(self, locale: str, sku: str) -> str:
+        key = f"admin.calendar.product.{sku}"
+        if self._t.has_key(key):
+            return self._t.t(locale, key)
+        return sku
+
+    def _calendar_deadline_text(self, locale: str, view: CalendarDateView) -> str:
+        if view.deadline_at is None:
+            return self._t.t(locale, "admin.calendar.deadline_none")
+        try:
+            zone = ZoneInfo(view.timezone)
+        except (ValueError, KeyError):
+            zone = UTC
+        local = view.deadline_at.astimezone(zone)
+        return f"{local.strftime('%d.%m.%Y %H:%M')} ({view.timezone})"
+
+    def _calendar_date_text(self, locale: str, view: CalendarDateView) -> str:
+        if view.is_open:
+            status_key = "admin.calendar.status_open"
+        elif view.exists:
+            status_key = "admin.calendar.status_closed"
+        else:
+            status_key = "admin.calendar.status_none"
+        max_value = (
+            str(view.max_orders)
+            if view.max_orders is not None
+            else self._t.t(locale, "admin.calendar.max_orders_unset")
+        )
+        lines = [
+            self._t.t(
+                locale,
+                "admin.calendar.card_title",
+                date=format_date(view.day, locale),
+                tz=view.timezone,
+            ),
+            self._t.t(
+                locale,
+                "admin.calendar.status",
+                status=self._t.t(locale, status_key),
+            ),
+            self._t.t(locale, "admin.calendar.max_orders_line", max=max_value),
+            self._t.t(
+                locale,
+                "admin.calendar.active_orders_line",
+                count=view.active_orders,
+            ),
+        ]
+        if view.overbooked:
+            lines.append(self._t.t(locale, "admin.calendar.overbooked_warning"))
+        if view.products:
+            lines.append(self._t.t(locale, "admin.calendar.product_limits_title"))
+            for item in view.products:
+                limit = (
+                    str(item.limit)
+                    if item.limit is not None
+                    else self._t.t(locale, "admin.calendar.no_limit")
+                )
+                product_label = self._calendar_product_label(locale, item.sku)
+                lines.append(
+                    self._t.t(
+                        locale,
+                        "admin.calendar.product_limit_line",
+                        product=product_label,
+                        limit=limit,
+                        used=item.used,
+                    )
+                )
+                if item.limit is not None and item.used > item.limit:
+                    lines.append(
+                        self._t.t(
+                            locale,
+                            "admin.calendar.product_overbooked_warning",
+                            product=product_label,
+                            limit=str(item.limit),
+                            used=str(item.used),
+                        )
+                    )
+        lines.append(
+            self._t.t(
+                locale,
+                "admin.calendar.deadline_line",
+                value=self._calendar_deadline_text(locale, view),
+            )
+        )
+        lines.append(
+            self._t.t(
+                locale,
+                "admin.calendar.note_line",
+                value=view.note or self._t.t(locale, "admin.calendar.note_none"),
+            )
+        )
+        return "\n".join(lines)
+
+    async def _calendar_month_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = CalendarAdminService(session, clock=self._clock)
+        try:
+            view = await service.month_view(
+                actor_admin_id=admin.admin_id, year=year, month=month
+            )
+        except CalendarAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._calendar_error_key(exc.code))
+            )
+        title = self._t.t(
+            locale,
+            "admin.calendar.month_title",
+            month=month_title(view.year, view.month, locale),
+        )
+        text = f"{title}\n{self._t.t(locale, 'admin.calendar.month_card')}"
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        keyboard = admin_calendar_month_keyboard(
+            self._t,
+            locale,
+            year=view.year,
+            month=view.month,
+            marks=view.marks,
+        )
+        return HandlerOutcome(
+            replies=[Reply(text, keyboard)], callback_answer=callback_answer
+        )
+
+    async def _calendar_date_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        day: date,
+        *,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = CalendarAdminService(session, clock=self._clock)
+        try:
+            view = await service.date_view(actor_admin_id=admin.admin_id, day=day)
+        except CalendarAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._calendar_error_key(exc.code))
+            )
+        text = self._calendar_date_text(locale, view)
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        keyboard = admin_calendar_date_keyboard(
+            self._t,
+            locale,
+            day=day,
+            is_open=view.is_open,
+            product_skus=[item.sku for item in view.products],
+        )
+        return HandlerOutcome(
+            replies=[Reply(text, keyboard)], callback_answer=callback_answer
+        )
+
+    async def _calendar_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        token: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = CalendarAdminService(session, clock=self._clock)
+        if token == ADMIN_CALENDAR_CALLBACK:
+            await self._clear_state_save(session, contact)
+            outcome = await self._calendar_month_outcome(session, admin)
+            return self._as_callback(outcome) if outcome.replies else outcome
+        if token == ADMIN_CALENDAR_NOOP:
+            return HandlerOutcome(callback_answer=CallbackAnswer())
+        if not token.startswith(ADMIN_CALENDAR_PREFIX):
+            await self._clear_state_save(session, contact)
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        parts = token[len(ADMIN_CALENDAR_PREFIX) :].split(":")
+        kind = parts[0] if parts else ""
+
+        if kind == "m" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            year_month = self._parse_month(parts[1])
+            if year_month is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            return await self._calendar_month_outcome(
+                session,
+                admin,
+                year=year_month[0],
+                month=year_month[1],
+                callback_answer=CallbackAnswer(),
+            )
+
+        if kind == "d" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            day = self._parse_iso_date(parts[1])
+            if day is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            return await self._calendar_date_outcome(
+                session, admin, day, callback_answer=CallbackAnswer()
+            )
+
+        if kind == "t" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            day = self._parse_iso_date(parts[1])
+            if day is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                await service.toggle_enabled(
+                    actor_admin_id=admin.admin_id,
+                    day=day,
+                    confirm=False,
+                    request_id=request_id,
+                )
+            except CalendarAdminError as exc:
+                if exc.code == CALENDAR_ACTIVE_ORDERS:
+                    try:
+                        view = await service.date_view(
+                            actor_admin_id=admin.admin_id, day=day
+                        )
+                    except CalendarAdminError as view_exc:
+                        return HandlerOutcome(
+                            callback_answer=self._alert(
+                                locale, self._calendar_error_key(view_exc.code)
+                            )
+                        )
+                    text = self._t.t(
+                        locale,
+                        "admin.calendar.active_orders_warning",
+                        count=view.active_orders,
+                    )
+                    keyboard = admin_options_keyboard(
+                        self._t,
+                        locale,
+                        options=[
+                            (
+                                self._t.t(locale, "admin.calendar.confirm_close"),
+                                f"{ADMIN_CALENDAR_PREFIX}tok:{day.isoformat()}",
+                            )
+                        ],
+                        cancel_callback=f"{ADMIN_CALENDAR_PREFIX}d:{day.isoformat()}",
+                    )
+                    return HandlerOutcome(
+                        callback_answer=CallbackAnswer(),
+                        replies=[Reply(text, keyboard)],
+                    )
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._calendar_error_key(exc.code)
+                    )
+                )
+            return await self._calendar_date_outcome(
+                session,
+                admin,
+                day,
+                prefix=self._t.t(locale, "admin.calendar.saved"),
+                callback_answer=CallbackAnswer(),
+            )
+
+        if kind == "tok" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            day = self._parse_iso_date(parts[1])
+            if day is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                await service.toggle_enabled(
+                    actor_admin_id=admin.admin_id,
+                    day=day,
+                    confirm=True,
+                    close_only=True,
+                    request_id=request_id,
+                )
+            except CalendarAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._calendar_error_key(exc.code)
+                    )
+                )
+            return await self._calendar_date_outcome(
+                session,
+                admin,
+                day,
+                prefix=self._t.t(locale, "admin.calendar.saved"),
+                callback_answer=CallbackAnswer(),
+            )
+
+        if kind == "e" and len(parts) == 3:
+            await self._clear_state_save(session, contact)
+            day = self._parse_iso_date(parts[1])
+            prompt = CALENDAR_FIELD_PROMPTS.get(parts[2])
+            if day is None or prompt is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                view = await service.date_view(actor_admin_id=admin.admin_id, day=day)
+            except CalendarAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._calendar_error_key(exc.code)
+                    )
+                )
+            if not view.exists:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.calendar.open_first")
+                )
+            field, prompt_key = prompt
+            await self._save_state(
+                session,
+                contact,
+                {"step": f"calendar_{field}", "date": day.isoformat()},
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            prompt_key,
+                            date=format_date(day, locale),
+                        ),
+                        self._cancel_keyboard(
+                            locale, f"{ADMIN_CALENDAR_PREFIX}d:{day.isoformat()}"
+                        ),
+                    )
+                ],
+            )
+
+        if kind == "e" and len(parts) == 4 and parts[2] == "p":
+            await self._clear_state_save(session, contact)
+            day = self._parse_iso_date(parts[1])
+            sku = CALENDAR_PRODUCT_BY_CODE.get(parts[3])
+            if day is None or sku is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                view = await service.date_view(actor_admin_id=admin.admin_id, day=day)
+            except CalendarAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._calendar_error_key(exc.code)
+                    )
+                )
+            if not view.exists:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.calendar.open_first")
+                )
+            product = next((item for item in view.products if item.sku == sku), None)
+            if product is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            await self._save_state(
+                session,
+                contact,
+                {
+                    "step": "calendar_product_limit",
+                    "date": day.isoformat(),
+                    "product_id": str(product.product_id),
+                    "sku": sku,
+                },
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.calendar.prompt_product_limit",
+                            product=self._calendar_product_label(locale, sku),
+                            date=format_date(day, locale),
+                        ),
+                        self._cancel_keyboard(
+                            locale, f"{ADMIN_CALENDAR_PREFIX}d:{day.isoformat()}"
+                        ),
+                    )
+                ],
+            )
+
+        if kind == "b" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            year_month = self._parse_month(parts[1])
+            if year_month is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            year, month = year_month
+            await self._save_state(
+                session,
+                contact,
+                {"step": "calendar_bulk", "year": year, "month": month},
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.calendar.prompt_bulk",
+                            month=month_title(year, month, locale),
+                        ),
+                        self._cancel_keyboard(
+                            locale, f"{ADMIN_CALENDAR_PREFIX}m:{year:04d}-{month:02d}"
+                        ),
+                    )
+                ],
+            )
+
+        await self._clear_state_save(session, contact)
+        return HandlerOutcome(
+            callback_answer=self._alert(locale, "error.stale_button")
+        )
+
+    async def _calendar_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        step = state.get("step")
+        service = CalendarAdminService(session, clock=self._clock)
+
+        if step == "calendar_bulk":
+            year = state.get("year")
+            month = state.get("month")
+            if (
+                isinstance(year, bool)
+                or not isinstance(year, int)
+                or isinstance(month, bool)
+                or not isinstance(month, int)
+            ):
+                await self._clear_state_save(session, contact)
+                return self._menu_outcome(admin)
+            month_key = f"{year:04d}-{month:02d}"
+            try:
+                _view, days_total = await service.bulk_open_month(
+                    actor_admin_id=admin.admin_id,
+                    year=year,
+                    month=month,
+                    raw=text,
+                    request_id=request_id,
+                )
+            except CalendarAdminError as exc:
+                key = self._calendar_error_key(exc.code)
+                if exc.code == CALENDAR_INVALID_NUMBER:
+                    return self._text_error(
+                        locale,
+                        key,
+                        f"{ADMIN_CALENDAR_PREFIX}m:{month_key}",
+                    )
+                await self._clear_state_save(session, contact)
+                outcome = await self._calendar_month_outcome(
+                    session, admin, year=year, month=month, prefix=self._t.t(locale, key)
+                )
+                if outcome.replies:
+                    return outcome
+                return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+            await self._clear_state_save(session, contact)
+            outcome = await self._calendar_month_outcome(
+                session,
+                admin,
+                year=year,
+                month=month,
+                prefix=self._t.t(
+                    locale, "admin.calendar.bulk_saved", count=days_total
+                ),
+            )
+            if outcome.replies:
+                return outcome
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, "admin.calendar.saved"))])
+
+        day = self._parse_iso_date(state.get("date"))
+        if day is None:
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        cancel_callback = f"{ADMIN_CALENDAR_PREFIX}d:{day.isoformat()}"
+        try:
+            if step == "calendar_max_orders":
+                await service.set_max_orders(
+                    actor_admin_id=admin.admin_id,
+                    day=day,
+                    raw=text,
+                    request_id=request_id,
+                )
+            elif step == "calendar_deadline":
+                await service.set_deadline(
+                    actor_admin_id=admin.admin_id,
+                    day=day,
+                    raw=text,
+                    request_id=request_id,
+                )
+            elif step == "calendar_note":
+                await service.set_note(
+                    actor_admin_id=admin.admin_id,
+                    day=day,
+                    raw=text,
+                    request_id=request_id,
+                )
+            elif step == "calendar_product_limit":
+                product_id = self._parse_uuid(state.get("product_id"))
+                if product_id is None:
+                    await self._clear_state_save(session, contact)
+                    return self._menu_outcome(admin)
+                await service.set_product_limit(
+                    actor_admin_id=admin.admin_id,
+                    day=day,
+                    product_id=product_id,
+                    raw=text,
+                    request_id=request_id,
+                )
+            else:
+                await self._clear_state_save(session, contact)
+                return self._menu_outcome(admin)
+        except CalendarAdminError as exc:
+            key = self._calendar_error_key(exc.code)
+            validation_codes = {
+                CALENDAR_INVALID_NUMBER,
+                CALENDAR_INVALID_DATE,
+                CALENDAR_INVALID_TEXT,
+            }
+            if exc.code in validation_codes:
+                return self._text_error(locale, key, cancel_callback)
+            await self._clear_state_save(session, contact)
+            outcome = await self._calendar_date_outcome(
+                session, admin, day, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._calendar_date_outcome(
+            session,
+            admin,
+            day,
+            prefix=self._t.t(locale, "admin.calendar.saved"),
+        )
+        if outcome.replies:
+            return outcome
+        return HandlerOutcome(replies=[Reply(self._t.t(locale, "admin.calendar.saved"))])
+
+    # ---------- Сок на сегодня ----------
+
+    def _juice_card_text(self, locale: str, view: JuiceTodayView) -> str:
+        effective_open = view.has_row and view.is_available and view.available_qty > 0
+        status_value = self._t.t(
+            locale,
+            "admin.juice.status_open" if effective_open else "admin.juice.status_closed",
+        )
+        qty_value = (
+            str(view.available_qty)
+            if view.has_row
+            else self._t.t(locale, "admin.juice.qty_none")
+        )
+        lines = [
+            self._t.t(
+                locale,
+                "admin.juice.title",
+                date=format_date(view.day, locale),
+                tz=view.timezone,
+            ),
+            self._t.t(locale, "admin.juice.status_line", value=status_value),
+            self._t.t(locale, "admin.juice.qty_line", value=qty_value),
+            self._t.t(
+                locale, "admin.juice.occupied_line", value=str(view.occupied)
+            ),
+            self._t.t(locale, "admin.juice.free_line", value=str(view.free)),
+        ]
+        if view.has_row and view.occupied > view.available_qty:
+            lines.append(self._t.t(locale, "admin.juice.overbooked_warning"))
+        return "\n".join(lines)
+
+    async def _juice_card_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        *,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = JuiceTodayAdminService(session, clock=self._clock)
+        try:
+            view = await service.today_view(actor_admin_id=admin.admin_id)
+        except CalendarAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._juice_error_key(exc.code))
+            )
+        text = self._juice_card_text(locale, view)
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        keyboard = admin_juice_keyboard(
+            self._t,
+            locale,
+            has_row=view.has_row,
+            is_available=view.is_available,
+        )
+        return HandlerOutcome(
+            replies=[Reply(text, keyboard)], callback_answer=callback_answer
+        )
+
+    async def _juice_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        token: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = JuiceTodayAdminService(session, clock=self._clock)
+        if token == ADMIN_JUICE_CALLBACK:
+            await self._clear_state_save(session, contact)
+            outcome = await self._juice_card_outcome(session, admin)
+            return self._as_callback(outcome) if outcome.replies else outcome
+        if not token.startswith(ADMIN_JUICE_PREFIX):
+            await self._clear_state_save(session, contact)
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        parts = token[len(ADMIN_JUICE_PREFIX) :].split(":")
+        action = parts[0] if parts else ""
+
+        if action == "toggle" and len(parts) == 1:
+            await self._clear_state_save(session, contact)
+            try:
+                await service.toggle_available(
+                    actor_admin_id=admin.admin_id, request_id=request_id
+                )
+            except CalendarAdminError as exc:
+                if exc.code == JUICE_NEEDS_QTY:
+                    await self._save_state(
+                        session,
+                        contact,
+                        {"step": "juice_qty", "action": "open"},
+                    )
+                    return HandlerOutcome(
+                        callback_answer=CallbackAnswer(),
+                        replies=[
+                            Reply(
+                                self._t.t(locale, "admin.juice.prompt_open_qty"),
+                                self._cancel_keyboard(locale, ADMIN_JUICE_CALLBACK),
+                            )
+                        ],
+                    )
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, self._juice_error_key(exc.code))
+                )
+            return await self._juice_card_outcome(
+                session,
+                admin,
+                prefix=self._t.t(locale, "admin.juice.saved"),
+                callback_answer=CallbackAnswer(),
+            )
+
+        if action == "qty" and len(parts) == 1:
+            await self._clear_state_save(session, contact)
+            await self._save_state(
+                session,
+                contact,
+                {"step": "juice_qty", "action": "set"},
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, "admin.juice.prompt_qty"),
+                        self._cancel_keyboard(locale, ADMIN_JUICE_CALLBACK),
+                    )
+                ],
+            )
+
+        if action == "c" and len(parts) == 3:
+            await self._clear_state_save(session, contact)
+            if not parts[1].isdigit() or parts[2] not in {"0", "1"}:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            quantity = int(parts[1])
+            if quantity < 0 or quantity > MAX_JUICE_QTY:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            make_available = parts[2] == "1"
+            try:
+                await service.set_quantity(
+                    actor_admin_id=admin.admin_id,
+                    quantity=quantity,
+                    confirm=True,
+                    is_available=True if make_available else None,
+                    request_id=request_id,
+                )
+            except CalendarAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, self._juice_error_key(exc.code))
+                )
+            return await self._juice_card_outcome(
+                session,
+                admin,
+                prefix=self._t.t(locale, "admin.juice.saved"),
+                callback_answer=CallbackAnswer(),
+            )
+
+        await self._clear_state_save(session, contact)
+        return HandlerOutcome(
+            callback_answer=self._alert(locale, "error.stale_button")
+        )
+
+    async def _juice_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        action = state.get("action")
+        if action not in {"set", "open"}:
+            action = "set"
+        try:
+            quantity = parse_calendar_int(
+                text,
+                min_value=1 if action == "open" else 0,
+                max_value=MAX_JUICE_QTY,
+            )
+        except CalendarAdminError:
+            return self._text_error(
+                locale, "admin.juice.invalid_number", ADMIN_JUICE_CALLBACK
+            )
+        service = JuiceTodayAdminService(session, clock=self._clock)
+        make_available = True if action == "open" else None
+        try:
+            await service.set_quantity(
+                actor_admin_id=admin.admin_id,
+                quantity=quantity,
+                confirm=False,
+                is_available=make_available,
+                request_id=request_id,
+            )
+        except CalendarAdminError as exc:
+            if exc.code == JUICE_CONFIRM_REQUIRED:
+                try:
+                    view = await service.today_view(actor_admin_id=admin.admin_id)
+                except CalendarAdminError as view_exc:
+                    await self._clear_state_save(session, contact)
+                    return HandlerOutcome(
+                        replies=[
+                            Reply(
+                                self._t.t(
+                                    locale, self._juice_error_key(view_exc.code)
+                                )
+                            )
+                        ]
+                    )
+                await self._clear_state_save(session, contact)
+                make_flag = action == "open" or (
+                    not view.has_row and quantity > 0
+                )
+                text_out = self._t.t(
+                    locale,
+                    "admin.juice.confirm_lower",
+                    qty=str(quantity),
+                    occupied=str(view.occupied),
+                )
+                keyboard = admin_options_keyboard(
+                    self._t,
+                    locale,
+                    options=[
+                        (
+                            self._t.t(locale, "admin.juice.confirm"),
+                            f"{ADMIN_JUICE_PREFIX}c:{quantity}:{1 if make_flag else 0}",
+                        )
+                    ],
+                    cancel_callback=ADMIN_JUICE_CALLBACK,
+                )
+                return HandlerOutcome(replies=[Reply(text_out, keyboard)])
+            if exc.code == CALENDAR_INVALID_NUMBER:
+                return self._text_error(
+                    locale, "admin.juice.invalid_number", ADMIN_JUICE_CALLBACK
+                )
+            await self._clear_state_save(session, contact)
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, self._juice_error_key(exc.code)))]
+            )
+        await self._clear_state_save(session, contact)
+        outcome = await self._juice_card_outcome(
+            session,
+            admin,
+            prefix=self._t.t(locale, "admin.juice.saved"),
+        )
+        if outcome.replies:
+            return outcome
+        return HandlerOutcome(replies=[Reply(self._t.t(locale, "admin.juice.saved"))])
 
     # ---------- Заказы: карточка, действия, токены ----------
 

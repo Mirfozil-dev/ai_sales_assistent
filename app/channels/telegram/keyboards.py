@@ -766,6 +766,213 @@ def admin_delivery_keyboard(
     return {"inline_keyboard": rows}
 
 
+# ---------- Административные календарь и сок на сегодня ----------
+
+ADMIN_CALENDAR_CALLBACK = "adm:calendar"
+ADMIN_CALENDAR_PREFIX = "adm:cal:"
+ADMIN_CALENDAR_NOOP = "adm:cal:noop"
+ADMIN_JUICE_CALLBACK = "adm:juice_today"
+ADMIN_JUICE_PREFIX = "adm:juice:"
+CALENDAR_PRODUCT_CODES: tuple[tuple[str, str], ...] = (
+    ("b", "samosa_beef"),
+    ("c", "samosa_chicken"),
+    ("j", "tomato_juice_1l"),
+)
+CALENDAR_PRODUCT_BY_CODE: dict[str, str] = dict(CALENDAR_PRODUCT_CODES)
+CALENDAR_CODE_BY_PRODUCT: dict[str, str] = {
+    sku: code for code, sku in CALENDAR_PRODUCT_CODES
+}
+CALENDAR_DAY_SYMBOLS: dict[str, str] = {
+    "open": "✓",
+    "over": "!",
+    "closed": "×",
+    "none": "·",
+}
+
+
+def admin_calendar_month_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    year: int,
+    month: int,
+    marks: dict[date, str],
+    menu_callback: str = "adm:menu",
+) -> dict[str, Any]:
+    """Сетка месяца администратора: день → карточка даты, навигация, массово."""
+    rtl = locale == "ar"
+    weeks = month_calendar(year, month)
+    if rtl:
+        weeks = mirror_weeks(weeks)
+    headers = weekday_headers(locale, mirror=rtl)
+    rows: list[list[dict[str, str]]] = [
+        [{"text": label, "callback_data": ADMIN_CALENDAR_NOOP} for label in headers]
+    ]
+    for week in weeks:
+        row: list[dict[str, str]] = []
+        for day in week:
+            if day is None:
+                row.append({"text": "—", "callback_data": ADMIN_CALENDAR_NOOP})
+                continue
+            symbol = CALENDAR_DAY_SYMBOLS.get(marks.get(day, "none"), "·")
+            iso = day.isoformat()
+            row.append(
+                {
+                    "text": f"{day.day}{symbol}",
+                    "callback_data": f"{ADMIN_CALENDAR_PREFIX}d:{iso}",
+                }
+            )
+        rows.append(row)
+    prev_year, prev_month = shift_month(year, month, -1)
+    next_year, next_month = shift_month(year, month, 1)
+    nav = [
+        {
+            "text": "‹",
+            "callback_data": f"{ADMIN_CALENDAR_PREFIX}m:{prev_year:04d}-{prev_month:02d}",
+        },
+        {
+            "text": month_title(year, month, locale),
+            "callback_data": ADMIN_CALENDAR_NOOP,
+        },
+        {
+            "text": "›",
+            "callback_data": f"{ADMIN_CALENDAR_PREFIX}m:{next_year:04d}-{next_month:02d}",
+        },
+    ]
+    rows.append(list(reversed(nav)) if rtl else nav)
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.calendar.bulk_button"),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}b:{year:04d}-{month:02d}",
+            }
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": menu_callback,
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_calendar_date_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    day: date,
+    is_open: bool,
+    product_skus: list[str],
+) -> dict[str, Any]:
+    """Карточка даты: открыть/закрыть, лимиты, дедлайн, заметка."""
+    iso = day.isoformat()
+    month_key = f"{day.year:04d}-{day.month:02d}"
+    toggle_key = "admin.calendar.close" if is_open else "admin.calendar.open"
+    rows: list[list[dict[str, str]]] = [
+        [
+            {
+                "text": translator.t(locale, toggle_key),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}t:{iso}",
+            }
+        ],
+        [
+            {
+                "text": translator.t(locale, "admin.calendar.edit_max_orders"),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}e:{iso}:m",
+            }
+        ],
+    ]
+    product_buttons: list[dict[str, str]] = []
+    for sku in product_skus:
+        code = CALENDAR_CODE_BY_PRODUCT.get(sku)
+        if code is None:
+            continue
+        product_label = translator.t(locale, f"admin.calendar.product.{sku}")
+        product_buttons.append(
+            {
+                "text": translator.t(
+                    locale, "admin.calendar.edit_product_limit", product=product_label
+                ),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}e:{iso}:p:{code}",
+            }
+        )
+    rows.extend([button] for button in product_buttons)
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.calendar.edit_deadline"),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}e:{iso}:d",
+            },
+            {
+                "text": translator.t(locale, "admin.calendar.edit_note"),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}e:{iso}:n",
+            },
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.calendar.bulk_button"),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}b:{month_key}",
+            }
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.back"),
+                "callback_data": f"{ADMIN_CALENDAR_PREFIX}m:{month_key}",
+            },
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": "adm:menu",
+            },
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_juice_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    has_row: bool,
+    is_available: bool,
+    menu_callback: str = "adm:menu",
+) -> dict[str, Any]:
+    """Сок на сегодня: открыть/закрыть наличие и изменить количество литров."""
+    toggle_key = (
+        "admin.juice.close_button"
+        if has_row and is_available
+        else "admin.juice.open_button"
+    )
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": translator.t(locale, toggle_key),
+                    "callback_data": f"{ADMIN_JUICE_PREFIX}toggle",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "admin.juice.qty_button"),
+                    "callback_data": f"{ADMIN_JUICE_PREFIX}qty",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "admin.menu.title"),
+                    "callback_data": menu_callback,
+                }
+            ],
+        ]
+    }
+
+
 # ---------- Административные заказы ----------
 
 ORDER_CALLBACK_PREFIX = "adm:order:"
