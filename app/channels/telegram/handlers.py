@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -17,8 +18,12 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.policy import PROVIDER_LABEL_KEYS, AiHandlerConfig
+from app.ai.redaction import contains_sensitive_data
 from app.channels.base import EventType, InboundEvent
 from app.channels.telegram.keyboards import (
+    ai_add_options_inline_keyboard,
+    ai_consent_inline_keyboard,
     calendar_inline_keyboard,
     cart_inline_keyboard,
     catalog_inline_keyboard,
@@ -27,11 +32,13 @@ from app.channels.telegram.keyboards import (
     location_actions_inline_keyboard,
     location_request_keyboard,
     main_menu_keyboard,
+    privacy_inline_keyboard,
     product_inline_keyboard,
     remove_keyboard,
     review_inline_keyboard,
 )
 from app.db.models.customers import LanguageSource
+from app.db.repositories.ai import ConsentRepository, KnowledgeRepository
 from app.db.repositories.catalog import ProductRepository
 from app.db.repositories.conversations import (
     ConversationMessageRepository,
@@ -67,11 +74,24 @@ from app.domain.ordering.settings import FlowSettings
 from app.domain.ordering.statuses import FulfillmentMode, FulfillmentType, OrderStatus
 from app.i18n.formatters import format_date, format_money
 from app.i18n.translator import FALLBACK_LOCALE, SUPPORTED_LOCALES, Translator
+from app.services.ai import (
+    DECISION_CART_ADD,
+    DECISION_CATALOG,
+    DECISION_FAQ,
+    DECISION_NOT_UNDERSTOOD,
+    DECISION_ORDER,
+    DECISION_UNAVAILABLE,
+    AiDecision,
+    AiPendingRequest,
+)
 from app.services.booking import BookingService
 
 KNOWN_CLIENT_COMMANDS = frozenset(
-    {"start", "menu", "order", "language", "help", "cancel"}
+    {"start", "menu", "order", "language", "help", "cancel", "privacy"}
 )
+AI_FREE_TEXT_STATES = frozenset({FlowState.IDLE, FlowState.BROWSING, FlowState.CART})
+AI_DECLINED_KEY = "ai_declined_version"
+AI_PROMPT_KEY = "ai_consent_prompt_version"
 MENU_SECTION_CALLBACKS = frozenset(
     {"menu:order", "menu:catalog", "menu:orders", "menu:support", "menu:about"}
 )
@@ -140,6 +160,7 @@ class CallbackAnswer:
 class HandlerOutcome:
     replies: list[Reply] = field(default_factory=list)
     callback_answer: CallbackAnswer | None = None
+    deferred_ai: AiPendingRequest | None = None
 
 
 def parse_command(text: str | None) -> str | None:
@@ -155,9 +176,16 @@ def parse_command(text: str | None) -> str | None:
 
 
 class BotHandler:
-    def __init__(self, translator: Translator, *, clock=utc_now) -> None:
+    def __init__(
+        self,
+        translator: Translator,
+        *,
+        clock=utc_now,
+        ai_config: AiHandlerConfig | None = None,
+    ) -> None:
         self._t = translator
         self._clock = clock
+        self._ai_config = ai_config
 
     async def handle(
         self,
@@ -296,7 +324,9 @@ class BotHandler:
             # Текст на шаге геолокации не принимается — повторяем подсказку.
             return self._repeat_location(locale)
 
-        # Свободный текст вне сценария (AI подключается отдельным этапом).
+        # Свободный текст в обычном состоянии: AI только после согласия.
+        if contact.flow_state in AI_FREE_TEXT_STATES:
+            return await self._handle_free_text(session, event, contact, locale)
         return HandlerOutcome(
             replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
         )
@@ -361,6 +391,8 @@ class BotHandler:
             return HandlerOutcome(
                 replies=[Reply(self._t.t(locale, "help.text"), self._menu(locale))]
             )
+        if command == "privacy":
+            return await self._privacy_outcome(session, contact, locale)
         return HandlerOutcome(
             replies=[
                 Reply(self._t.t(locale, "error.unknown_command"), self._menu(locale))
@@ -690,6 +722,11 @@ class BotHandler:
         if not token:
             return HandlerOutcome(callback_answer=self._stale(locale))
 
+        if token.startswith(("ai:consent:", "privacy:ai:")):
+            return await self._ai_consent_callback(session, token, contact, locale)
+        if token.startswith("ai:add:"):
+            return await self._ai_add_callback(session, token, contact, locale)
+
         if token == "menu:language":
             # Выбор языка не отменяет текущий шаг и черновик: меняется только
             # язык новых сообщений, состояние диалога сохраняется.
@@ -792,6 +829,414 @@ class BotHandler:
         if contact.flow_state is FlowState.ENTERING_LOCATION:
             return [Reply(self._t.t(locale, "common.done"), remove_keyboard())]
         return []
+
+    # ---------- AI: согласие, свободный текст, /privacy ----------
+
+    def _localized_providers(self, locale: str) -> str:
+        cfg = self._ai_config
+        if cfg is None or not cfg.providers:
+            return ""
+        labels: list[str] = []
+        for name in cfg.providers:
+            key = PROVIDER_LABEL_KEYS.get(name)
+            labels.append(self._t.t(locale, key) if key else name)
+        return ", ".join(labels)
+
+    async def _handle_free_text(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        cfg = self._ai_config
+        if cfg is None:
+            # Обработчик собран без AI-настроек (например, в изолированных тестах).
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "error.open_menu"), self._menu(locale))]
+            )
+        if not cfg.available:
+            return HandlerOutcome(
+                replies=[
+                    Reply(self._t.t(locale, "error.ai_unavailable"), self._menu(locale))
+                ]
+            )
+        context = self._copy_context(contact)
+        if context.get(AI_DECLINED_KEY) == cfg.version_token:
+            return HandlerOutcome(
+                replies=[
+                    Reply(self._t.t(locale, "ai.buttons_mode"), self._menu(locale))
+                ]
+            )
+        consent = await ConsentRepository(session).get_active(
+            contact.customer_id,
+            policy_version=cfg.policy_version,
+            provider_chain_version=cfg.provider_chain_version,
+        )
+        if consent is None:
+            # Помечаем, для какой версии политики/цепочки показан запрос:
+            # кнопки от старого запроса после смены версии считаются устаревшими.
+            context[AI_PROMPT_KEY] = cfg.version_token
+            await self._save(
+                session, contact, state=contact.flow_state, context=context
+            )
+            text = (
+                f"{self._t.t(locale, 'ai.consent.title')}\n\n"
+                + self._t.t(
+                    locale,
+                    "ai.consent.text",
+                    active_providers=self._localized_providers(locale),
+                )
+            )
+            return HandlerOutcome(
+                replies=[Reply(text, ai_consent_inline_keyboard(self._t, locale))]
+            )
+        if contains_sensitive_data(event.text):
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "ai.pii_blocked"), self._menu(locale))]
+            )
+        assert event.text is not None  # noqa: S101 - проверено в _handle_message
+        return HandlerOutcome(
+            deferred_ai=AiPendingRequest(
+                text=event.text.strip(),
+                locale=locale,
+                consent_id=consent.id,
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+            )
+        )
+
+    async def handle_ai_result(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        request: AiPendingRequest,
+        decision: AiDecision,
+    ) -> HandlerOutcome:
+        """Применить результат AI (phase 2 webhook, уже после внешнего вызова)."""
+        locale = request.locale
+        context = self._copy_context(contact)
+        if decision.kind == DECISION_UNAVAILABLE:
+            return HandlerOutcome(
+                replies=[
+                    Reply(self._t.t(locale, "error.ai_unavailable"), self._menu(locale))
+                ]
+            )
+        if decision.kind == DECISION_CATALOG:
+            await self._reset_flow(
+                session,
+                contact,
+                clear_cart=False,
+                state=FlowState.BROWSING,
+                reason="ai_catalog",
+            )
+            try:
+                reply = await self._catalog_reply(session, locale)
+            except OrderFlowError as exc:  # pragma: no cover
+                return HandlerOutcome(
+                    replies=[
+                        Reply(self._flow_error_text(locale, exc.code), self._menu(locale))
+                    ]
+                )
+            replies = self._maybe_done(locale, contact)
+            replies.append(reply)
+            return HandlerOutcome(replies=replies)
+        if decision.kind == DECISION_ORDER:
+            return await self._continue_order(session, contact, locale)
+        if decision.kind == DECISION_CART_ADD:
+            return await self._ai_cart_add_reply(
+                session, contact, locale, context, decision
+            )
+        if decision.kind == DECISION_FAQ:
+            answer = await KnowledgeRepository(session).get_answer(
+                decision.knowledge_entry_id or "", locale
+            )
+            if answer is None:
+                return HandlerOutcome(
+                    replies=[
+                        Reply(
+                            self._t.t(locale, "ai.not_understood"), self._menu(locale)
+                        )
+                    ]
+                )
+            return HandlerOutcome(
+                replies=[Reply(answer.answer, self._menu(locale))]
+            )
+        if decision.kind == DECISION_NOT_UNDERSTOOD:
+            return HandlerOutcome(
+                replies=[
+                    Reply(self._t.t(locale, "ai.not_understood"), self._menu(locale))
+                ]
+            )
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "ai.not_understood"), self._menu(locale))]
+        )
+
+    async def _ai_cart_add_reply(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        decision: AiDecision,
+    ) -> HandlerOutcome:
+        try:
+            product_id = uuid.UUID(str(decision.product_id))
+        except (TypeError, ValueError):
+            return HandlerOutcome(
+                replies=[
+                    Reply(self._t.t(locale, "ai.not_understood"), self._menu(locale))
+                ]
+            )
+        view = await ProductRepository(session).get_by_id(product_id, locale)
+        if view is None or not view.is_active or not view.has_all_translations:
+            return HandlerOutcome(
+                replies=[
+                    Reply(
+                        self._t.t(locale, "error.product_unavailable"),
+                        self._menu(locale),
+                    )
+                ]
+            )
+        quantity = decision.quantity if decision.quantity and decision.quantity > 0 else None
+        units_candidates: list[int]
+        if view.pack_size <= 1:
+            units_candidates = [quantity or 1]
+        elif quantity is None:
+            units_candidates = [1]
+        else:
+            base = max(1, math.ceil(quantity / view.pack_size))
+            candidates = {base}
+            if quantity < view.pack_size:
+                # «2 самсы» — это меньше упаковки: предлагаем 1 и 2 упаковки,
+                # backend никогда не создаёт позицию на 2 шт. в обход кратности.
+                candidates.add(1)
+                if quantity >= 2:
+                    candidates.add(2)
+            else:
+                candidates.add(base + 1)
+            units_candidates = sorted(
+                units for units in candidates if 1 <= units <= 99
+            )[:5]
+        units_candidates = [
+            units for units in units_candidates if 1 <= units <= 99
+        ] or [1]
+        options: list[tuple[int, str]] = []
+        for units in units_candidates:
+            total = quantize_money(view.price * units)
+            label = self._t.t(
+                locale,
+                "ai.add_option",
+                name=view.name,
+                qty=str(units),
+                unit=view.unit_label,
+                total=format_money(total, locale),
+            )
+            options.append((units, label))
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    self._t.t(locale, "ai.add_clarify"),
+                    ai_add_options_inline_keyboard(
+                        self._t, locale, sku=view.sku, options=options
+                    ),
+                )
+            ]
+        )
+
+    async def _ai_consent_callback(
+        self,
+        session: AsyncSession,
+        token: str,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        cfg = self._ai_config
+        context = self._copy_context(contact)
+        if token in {"ai:consent:accept", "ai:consent:decline"}:
+            if cfg is None:
+                # Кнопка согласия без AI-настроек обработчика — устаревшая.
+                return HandlerOutcome(callback_answer=self._stale(locale))
+            if not cfg.available:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.ai_unavailable")
+                )
+            if context.get(AI_PROMPT_KEY) != cfg.version_token:
+                # Согласие запрашивалось в другой версии политики/цепочки
+                # или кнопка нажата без запроса — просим открыть свободный текст заново.
+                return HandlerOutcome(callback_answer=self._stale(locale))
+            if token == "ai:consent:accept":
+                await ConsentRepository(session).grant(
+                    customer_id=contact.customer_id,
+                    conversation_id=contact.conversation_id,
+                    policy_version=cfg.policy_version,
+                    provider_chain_version=cfg.provider_chain_version,
+                    source="consent_prompt",
+                    now=self._now(),
+                )
+                context.pop(AI_DECLINED_KEY, None)
+                context.pop(AI_PROMPT_KEY, None)
+                await self._save(
+                    session, contact, state=contact.flow_state, context=context
+                )
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(),
+                    replies=[
+                        Reply(
+                            self._t.t(locale, "ai.consent.needs_resend"),
+                            self._menu(locale),
+                        )
+                    ],
+                )
+            context.pop(AI_PROMPT_KEY, None)
+            context[AI_DECLINED_KEY] = cfg.version_token
+            await self._save(session, contact, state=contact.flow_state, context=context)
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(self._t.t(locale, "ai.consent.declined"), self._menu(locale))
+                ],
+            )
+        if token == "privacy:ai:accept":
+            if cfg is None or not cfg.available:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.ai_unavailable")
+                )
+            await ConsentRepository(session).grant(
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                policy_version=cfg.policy_version,
+                provider_chain_version=cfg.provider_chain_version,
+                source="privacy",
+                now=self._now(),
+            )
+            context.pop(AI_DECLINED_KEY, None)
+            await self._save(session, contact, state=contact.flow_state, context=context)
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, "ai.consent.granted"), self._menu(locale)
+                    )
+                ],
+            )
+        if token == "privacy:ai:revoke":
+            await ConsentRepository(session).revoke_all(
+                contact.customer_id, now=self._now()
+            )
+            context.pop(AI_DECLINED_KEY, None)
+            await self._save(session, contact, state=contact.flow_state, context=context)
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, "ai.consent.revoked"), self._menu(locale)
+                    )
+                ],
+            )
+        return HandlerOutcome(callback_answer=self._stale(locale))
+
+    async def _ai_add_callback(
+        self,
+        session: AsyncSession,
+        token: str,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        if contact.flow_state not in CATALOG_ALLOWED_STATES:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        parts = token.split(":")
+        if len(parts) != 4 or parts[0] != "ai" or parts[1] != "add":
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        sku = parts[2]
+        try:
+            units = int(parts[3])
+        except ValueError:
+            return HandlerOutcome(callback_answer=self._stale(locale))
+        if units <= 0 or units > 99:
+            return HandlerOutcome(callback_answer=self._alert(locale, INVALID_QUANTITY))
+        context = self._copy_context(contact)
+        try:
+            view = await ProductRepository(session).get_by_sku(sku, locale)
+            if view is None or not view.is_active or not view.has_all_translations:
+                raise OrderFlowError(PRODUCT_UNAVAILABLE)
+            raw = self._raw_cart(context)
+            product_key = str(view.id)
+            existing_units = 0
+            for entry in raw:
+                if str(entry.get("product_id")) == product_key:
+                    try:
+                        existing_units += int(entry.get("units", 0))
+                    except (TypeError, ValueError):
+                        continue
+            new_units = existing_units + units
+            if new_units > 99:
+                raise OrderFlowError(INVALID_QUANTITY)
+            new_raw = [
+                entry
+                for entry in raw
+                if str(entry.get("product_id")) != product_key
+            ]
+            new_raw.append({"product_id": product_key, "units": new_units})
+            error_answer = await self._apply_cart_change(
+                session,
+                contact,
+                locale,
+                context,
+                new_raw,
+                next_state=FlowState.CART,
+            )
+            if error_answer is not None:
+                return HandlerOutcome(callback_answer=error_answer)
+            reply = await self._cart_reply(session, locale, new_raw)
+            return HandlerOutcome(callback_answer=CallbackAnswer(), replies=[reply])
+        except OrderFlowError as exc:
+            return HandlerOutcome(
+                callback_answer=await self._callback_error(
+                    session, contact, locale, context, exc
+                )
+            )
+
+    async def _privacy_outcome(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        cfg = self._ai_config
+        has_consent = False
+        if cfg is not None and cfg.available:
+            consent = await ConsentRepository(session).get_active(
+                contact.customer_id,
+                policy_version=cfg.policy_version,
+                provider_chain_version=cfg.provider_chain_version,
+            )
+            has_consent = consent is not None
+        providers = (
+            self._localized_providers(locale)
+            if cfg is not None and cfg.available
+            else "—"
+        )
+        retention_days = cfg.retention_days if cfg is not None else 30
+        text = (
+            f"{self._t.t(locale, 'privacy.title')}\n\n"
+            + self._t.t(
+                locale,
+                "privacy.text",
+                active_providers=providers,
+                retention_days=str(retention_days),
+            )
+        )
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    text,
+                    privacy_inline_keyboard(
+                        self._t, locale, has_consent=has_consent
+                    ),
+                )
+            ]
+        )
 
     # ---------- Каталог и корзина ----------
 

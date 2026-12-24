@@ -6,9 +6,11 @@ AI возвращает только данные (намерение, поля,
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import date
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -77,3 +79,53 @@ class AIProvider(Protocol):
         locale: str,
         verified_faq_snippets: Sequence[FaqSnippet],
     ) -> FaqMatchResult | None: ...
+
+
+class AIResponseInvalidError(ValueError):
+    """Ответ провайдера структурно невалиден (схема/запрещённые поля).
+
+    Цепочка не переспрашивает других провайдеров после такого ответа:
+    безопаснее сразу вернуть кнопки/шаблон.
+    """
+
+    code = "invalid_result"
+
+    def __init__(self, reason: str = "invalid_schema") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class AIRequestContext:
+    """Контекст одного AI-вызова для учёта лимитов и журнала (без текста)."""
+
+    consent_id: uuid.UUID
+    customer_id: uuid.UUID
+    conversation_id: uuid.UUID
+    # Служебные флаги в пределах одного запроса (fallback между провайдерами
+    # — один запрос клиента и не должен повторно упираться в cooldown/лимит).
+    attempt_state: dict[str, Any] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+
+
+class AttemptGuard(Protocol):
+    """Необязательный предохранитель/учёт попыток провайдеров в цепочке."""
+
+    async def before(
+        self, provider: str, operation: str, context: AIRequestContext
+    ) -> bool: ...
+
+    async def after(
+        self,
+        provider: str,
+        operation: str,
+        context: AIRequestContext,
+        *,
+        model: str,
+        status: str,
+        latency_ms: int,
+        error_code: str | None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> None: ...

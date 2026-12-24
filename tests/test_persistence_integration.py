@@ -58,6 +58,12 @@ TEST_BOT_ID = 123456789
 OWNER_ID = 900000001
 
 TABLES_TO_TRUNCATE = (
+    "ai_interactions",
+    "ai_runtime_state",
+    "ai_usage_minute",
+    "ai_usage_daily",
+    "knowledge_translations",
+    "knowledge_entries",
     "outbound_messages",
     "conversation_messages",
     "callback_tokens",

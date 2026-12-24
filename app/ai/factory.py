@@ -16,13 +16,14 @@ from app.ai.gemini import GeminiProvider
 from app.config import Settings, is_placeholder
 
 if TYPE_CHECKING:
-    from app.ai.base import AIProvider
+    from app.ai.base import AIProvider, AttemptGuard
 
 
 def build_ai_chain(
     settings: Settings,
     *,
     http_client: httpx.AsyncClient | None = None,
+    guard: AttemptGuard | None = None,
 ) -> AIChain:
     providers: list[AIProvider] = []
     if settings.ai_enabled:
@@ -40,4 +41,5 @@ def build_ai_chain(
     return AIChain(
         providers,
         total_timeout_ms=settings.ai_total_timeout_ms,
+        guard=guard,
     )

@@ -22,6 +22,7 @@ from __future__ import annotations
 import hmac
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import httpx
 from aiogram.types import Update
@@ -36,6 +37,7 @@ from app.db.repositories.conversations import ConversationRepository
 from app.db.repositories.customers import CustomerRepository
 from app.db.repositories.outbox import OutboxRepository
 from app.db.repositories.telegram_updates import TelegramUpdateRepository
+from app.services.ai import DECISION_UNAVAILABLE, AiDecision, AiPendingRequest
 from app.services.outbox import OutboxDeliverer
 
 logger = logging.getLogger(__name__)
@@ -85,6 +87,7 @@ class WebhookProcessor:
         handler: BotHandler | None = None,
         lease_seconds: int = 30,
         bootstrap_owner_telegram_id: int = 0,
+        ai_service: Any | None = None,
     ) -> None:
         self._bot_id = bot_id
         self._on_event = on_event
@@ -93,6 +96,7 @@ class WebhookProcessor:
         self._handler = handler
         self._lease_seconds = lease_seconds
         self._bootstrap_owner_telegram_id = bootstrap_owner_telegram_id
+        self._ai_service = ai_service
 
     @property
     def _db_enabled(self) -> bool:
@@ -119,6 +123,13 @@ class WebhookProcessor:
         assert self._session_factory is not None
         assert self._messaging is not None
         assert self._handler is not None
+
+        deferred: AiPendingRequest | None = None
+        reply_offset = 0
+        callback_answer: CallbackAnswer | None = None
+        conversation_id: Any = None
+        customer_id: Any = None
+        language_code: str | None = None
 
         # ---------- Фаза 1: дедупликация, сценарий и запись исходящих ----------
         async with self._session_factory() as session:
@@ -188,6 +199,17 @@ class WebhookProcessor:
             if event.event_type is not EventType.CALLBACK:
                 await conversations.touch_last_customer_message(conversation.id)
 
+            deferred = outcome.deferred_ai
+            if deferred is not None and self._ai_service is None:
+                # Без подключённого AI-сервиса детерминированная деградация.
+                outcome = await self._handler.handle_ai_result(
+                    session,
+                    contact,
+                    deferred,
+                    AiDecision(kind=DECISION_UNAVAILABLE),
+                )
+                deferred = None
+
             outbox = OutboxRepository(session)
             for index, reply in enumerate(outcome.replies):
                 await outbox.enqueue(
@@ -197,11 +219,46 @@ class WebhookProcessor:
                     reply_markup=reply.reply_markup,
                     kind=reply.kind,
                 )
+            reply_offset = len(outcome.replies)
             callback_answer = outcome.callback_answer
             if event.event_type is EventType.CALLBACK and callback_answer is None:
                 callback_answer = CallbackAnswer()
             conversation_id = conversation.id
+            customer_id = customer.id
             await session.commit()
+
+        # ---------- Фаза 1b: AI-вызов вне транзакции и применение результата ----------
+        if deferred is not None:
+            decision = await self._decide_ai(deferred)
+            async with self._session_factory() as session:
+                conversation = await ConversationRepository(session).get(
+                    conversation_id
+                )
+                if conversation is not None:
+                    fresh_language = await CustomerRepository(session).get_language_code(
+                        customer_id
+                    )
+                    follow_contact = ContactContext(
+                        customer_id=customer_id,
+                        conversation_id=conversation_id,
+                        flow_state=conversation.flow_state,
+                        handling_mode=conversation.handling_mode,
+                        language_code=fresh_language or language_code,
+                        context=dict(conversation.context or {}),
+                    )
+                    follow_up = await self._handler.handle_ai_result(
+                        session, follow_contact, deferred, decision
+                    )
+                    outbox = OutboxRepository(session)
+                    for index, reply in enumerate(follow_up.replies):
+                        await outbox.enqueue(
+                            conversation_id=conversation_id,
+                            dedup_key=f"update:{event.update_id}:{reply_offset + index}",
+                            text=reply.text,
+                            reply_markup=reply.reply_markup,
+                            kind=reply.kind,
+                        )
+                await session.commit()
 
         # ---------- Фаза 2: ответ на callback и доставка исходящих ----------
         if event.event_type is EventType.CALLBACK and event.callback_id:
@@ -227,6 +284,20 @@ class WebhookProcessor:
             await TelegramUpdateRepository(session).mark_done(event.update_id)
             await ConversationRepository(session).release_lease(conversation_id)
             await session.commit()
+
+    async def _decide_ai(self, request: AiPendingRequest) -> AiDecision:
+        assert self._ai_service is not None
+        try:
+            decision = await self._ai_service.decide(request)
+        except Exception as exc:  # noqa: BLE001 - ошибка AI не должна ломать заказ
+            logger.error(
+                "ai_service_failed", extra={"error_type": type(exc).__name__}
+            )
+            return AiDecision(kind=DECISION_UNAVAILABLE)
+        if not isinstance(decision, AiDecision):
+            logger.error("ai_service_invalid_decision")
+            return AiDecision(kind=DECISION_UNAVAILABLE)
+        return decision
 
     async def _answer_callback(self, callback_id: str, answer: CallbackAnswer) -> None:
         assert self._messaging is not None

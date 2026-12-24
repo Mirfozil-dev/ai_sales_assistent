@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.ai.factory import build_ai_chain
+from app.ai.guard import AiUsageGuard
+from app.ai.policy import AiHandlerConfig
 from app.channels.telegram.client import TelegramAPIClient
 from app.channels.telegram.handlers import BotHandler
 from app.channels.telegram.webhook import WebhookProcessor
@@ -16,6 +18,8 @@ from app.config import Settings, get_settings
 from app.db.session import Database
 from app.i18n.translator import get_translator
 from app.logging_setup import configure_logging
+from app.services.ai import AiService
+from app.services.ai_alerts import make_owner_notifier
 from app.web import internal, telegram
 
 logger = logging.getLogger(__name__)
@@ -47,23 +51,40 @@ def create_app(
         database = Database.from_settings(resolved_settings)
         app.state.settings = resolved_settings
         app.state.database = database
-        # AI-цепочка собрана из настроек; обработчики подключат её на этапе AI.
-        # Провайдеры без ключей пропускаются, цепочка уходит в DisabledProvider.
-        app.state.ai_chain = build_ai_chain(resolved_settings)
+        # Клиент не делает сетевых вызовов при создании; соединение с БД
+        # и Telegram открывается только при первом webhook.
         telegram_client: TelegramAPIClient | None = None
+        if webhook_processor is None:
+            telegram_client = TelegramAPIClient(resolved_settings.telegram_bot_token)
+        notifier = (
+            make_owner_notifier(telegram_client, resolved_settings.bootstrap_owner_telegram_id)
+            if telegram_client is not None
+            else None
+        )
+        # AI-цепочка и предохранитель: без ключей цепочка уходит в DisabledProvider,
+        # свободный текст получает детерминированный ответ «AI временно недоступен».
+        ai_guard = AiUsageGuard(
+            database.session_factory, resolved_settings, notifier=notifier
+        )
+        ai_chain = build_ai_chain(resolved_settings, guard=ai_guard)
+        app.state.ai_chain = ai_chain
+        app.state.ai_service = None
         if webhook_processor is not None:
             processor = webhook_processor
         else:
-            # Клиент не делает сетевых вызовов при создании; соединение с БД
-            # и Telegram открывается только при первом webhook.
-            telegram_client = TelegramAPIClient(resolved_settings.telegram_bot_token)
+            ai_service = AiService(database.session_factory, ai_chain)
+            app.state.ai_service = ai_service
+            ai_config = AiHandlerConfig.from_settings(
+                resolved_settings, ai_chain.active_provider_names
+            )
             processor = WebhookProcessor(
                 bot_id=resolved_settings.telegram_bot_id or 0,
                 session_factory=database.session_factory,
                 messaging=telegram_client,
-                handler=BotHandler(app.state.translator),
+                handler=BotHandler(app.state.translator, ai_config=ai_config),
                 lease_seconds=resolved_settings.conversation_lease_seconds,
                 bootstrap_owner_telegram_id=resolved_settings.bootstrap_owner_telegram_id,
+                ai_service=ai_service,
             )
         app.state.webhook_processor = processor
         logger.info("app_started")

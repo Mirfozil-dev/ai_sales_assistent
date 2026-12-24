@@ -178,6 +178,7 @@ openssl rand -hex 32
 | `GROQ_API_KEY` | Ключ Groq (раздел 7.3) | Если подключён резерв |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` или доступная модель | Если подключён резерв |
 | `AI_DAILY_REQUEST_LIMIT` / `AI_RPM_LIMIT` / `AI_TOTAL_TIMEOUT_MS` | Собственный бюджет с запасом, например `60` / `8` / `7000` | Нет |
+| `AI_CUSTOMER_DAILY_LIMIT` / `AI_CUSTOMER_COOLDOWN_SECONDS` / `AI_ALERT_WINDOW_SECONDS` | Антиспам клиента (`20` / `3`) и окно дедупликации уведомления о сбое AI (`900`) | Нет |
 | `TIMEZONE` / `CURRENCY` | `Africa/Cairo` / `EGP` | Да |
 | `LOG_LEVEL` | `INFO` | Нет |
 

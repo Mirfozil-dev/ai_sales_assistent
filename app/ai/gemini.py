@@ -18,6 +18,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.ai.base import (
+    AIResponseInvalidError,
     CatalogHint,
     ExtractionResult,
     FaqMatchResult,
@@ -92,10 +93,16 @@ class GeminiProvider:
         self._owns_http = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=timeout)
         self._max_output_tokens = max_output_tokens
+        self._last_usage: tuple[int | None, int | None] = (None, None)
 
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def last_usage(self) -> tuple[int | None, int | None]:
+        """Токены последнего ответа ``(input, output)``, если API их вернул."""
+        return self._last_usage
 
     async def close(self) -> None:
         if self._owns_http:
@@ -107,6 +114,7 @@ class GeminiProvider:
     async def _generate_json(
         self, system_prompt: str, payload: dict[str, Any]
     ) -> dict[str, Any] | None:
+        self._last_usage = (None, None)
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [
@@ -148,6 +156,19 @@ class GeminiProvider:
             return None
         if not isinstance(data, dict):
             return None
+
+        usage = data.get("usageMetadata")
+        if isinstance(usage, dict):
+            prompt_tokens = usage.get("promptTokenCount")
+            candidate_tokens = usage.get("candidatesTokenCount")
+            self._last_usage = (
+                prompt_tokens
+                if isinstance(prompt_tokens, int) and prompt_tokens >= 0
+                else None,
+                candidate_tokens
+                if isinstance(candidate_tokens, int) and candidate_tokens >= 0
+                else None,
+            )
 
         candidates = data.get("candidates")
         if not isinstance(candidates, list) or not candidates:
@@ -199,8 +220,10 @@ class GeminiProvider:
             return None
         try:
             return ExtractionResult.model_validate(data)
-        except ValidationError:
-            return None
+        except ValidationError as exc:
+            # Структурно невалидный ответ (лишние поля, цена, неверные типы)
+            # отклоняется цепочкой без переспроса других провайдеров.
+            raise AIResponseInvalidError("extraction_schema") from exc
 
     async def match_faq(
         self,
@@ -225,8 +248,8 @@ class GeminiProvider:
             return None
         try:
             return FaqMatchResult.model_validate(data)
-        except ValidationError:
-            return None
+        except ValidationError as exc:
+            raise AIResponseInvalidError("faq_schema") from exc
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any] | None:

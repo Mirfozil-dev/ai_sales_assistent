@@ -136,6 +136,15 @@ class ProductRepository:
         views = await self._load_views(products, locale)
         return {view.id: view for view in views}
 
+    async def get_by_id(
+        self, product_id: uuid.UUID, locale: str
+    ) -> ProductView | None:
+        product = await self.session.get(Product, product_id)
+        if product is None:
+            return None
+        views = await self._load_views([product], locale)
+        return views[0] if views else None
+
     async def get_by_sku(self, sku: str, locale: str) -> ProductView | None:
         product = (
             await self.session.execute(select(Product).where(Product.sku == sku))

@@ -66,6 +66,12 @@ FIXED_NOW = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
 TODAY = date(2026, 12, 24)
 TOMORROW = date(2026, 12, 25)
 TABLES_TO_TRUNCATE = (
+    "ai_interactions",
+    "ai_runtime_state",
+    "ai_usage_minute",
+    "ai_usage_daily",
+    "knowledge_translations",
+    "knowledge_entries",
     "business_settings",
     "order_status_history",
     "order_items",

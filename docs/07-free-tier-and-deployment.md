@@ -130,6 +130,7 @@ Leapcell Hobby — бесплатный serverless-хостинг, но он н�
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL` | Резервный провайдер; токен — секрет; модель без paid-only |
 | `GROQ_API_KEY`, `GROQ_MODEL` | Второй резерв; ключ — секрет |
 | `AI_DAILY_REQUEST_LIMIT`, `AI_RPM_LIMIT`, `AI_TOTAL_TIMEOUT_MS` | Собственный бюджет и общий таймаут цепочки |
+| `AI_CUSTOMER_DAILY_LIMIT`, `AI_CUSTOMER_COOLDOWN_SECONDS`, `AI_ALERT_WINDOW_SECONDS` | Per-customer лимит/пауза и окно дедупликации уведомления о сбое AI |
 | `TIMEZONE`, `CURRENCY` | `Africa/Cairo`, `EGP` (проверяются при старте) |
 | `LOG_LEVEL` | `INFO` в production, без текстов сообщений и секретов |
 

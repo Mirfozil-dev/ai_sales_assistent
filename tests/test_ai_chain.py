@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Sequence
+from typing import Any
 
 from app.ai.base import (
+    AIRequestContext,
+    AIResponseInvalidError,
     CatalogHint,
     ExtractionResult,
     FaqMatchResult,
@@ -44,8 +48,11 @@ class FakeProvider:
         extraction_error: Exception | None = None,
         faq_error: Exception | None = None,
         delay: float = 0.0,
+        last_usage: tuple[int | None, int | None] = (None, None),
     ) -> None:
         self.name = name
+        self.model = f"{name}-model"
+        self.last_usage = last_usage
         self.extraction = extraction
         self.faq = faq
         self.extraction_error = extraction_error
@@ -214,3 +221,161 @@ def test_chain_rejects_non_positive_timeouts() -> None:
             pass
         else:  # pragma: no cover
             raise AssertionError("Ожидалась ValueError для неположительного таймаута")
+
+
+CONTEXT = AIRequestContext(
+    consent_id=uuid.uuid4(),
+    customer_id=uuid.uuid4(),
+    conversation_id=uuid.uuid4(),
+)
+
+
+class RecordingGuard:
+    def __init__(self, *, skip: frozenset[str] = frozenset()) -> None:
+        self.skip = skip
+        self.before_calls: list[tuple[str, str]] = []
+        self.after_calls: list[dict[str, Any]] = []
+
+    async def before(
+        self, provider: str, operation: str, context: AIRequestContext
+    ) -> bool:
+        assert context == CONTEXT
+        self.before_calls.append((provider, operation))
+        return provider not in self.skip
+
+    async def after(
+        self,
+        provider: str,
+        operation: str,
+        context: AIRequestContext,
+        *,
+        model: str,
+        status: str,
+        latency_ms: int,
+        error_code: str | None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> None:
+        assert context == CONTEXT
+        self.after_calls.append(
+            {
+                "provider": provider,
+                "operation": operation,
+                "model": model,
+                "status": status,
+                "error_code": error_code,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "latency_ms": latency_ms,
+            }
+        )
+
+
+async def test_chain_reports_usage_and_status_to_guard() -> None:
+    guard = RecordingGuard()
+    provider = FakeProvider(
+        "gemini", extraction=VALID_EXTRACTION, last_usage=(15, 4)
+    )
+    chain = AIChain([provider], guard=guard)
+
+    result = await chain.extract(
+        "добавь самсу", "ru", ["cart_add"], [HINT], context=CONTEXT
+    )
+
+    assert result == VALID_EXTRACTION
+    assert guard.before_calls == [("gemini", "extract")]
+    assert len(guard.after_calls) == 1
+    record = guard.after_calls[0]
+    assert record["provider"] == "gemini"
+    assert record["model"] == "gemini-model"
+    assert record["status"] == "ok"
+    assert record["error_code"] is None
+    assert record["input_tokens"] == 15
+    assert record["output_tokens"] == 4
+    assert record["latency_ms"] >= 0
+
+
+async def test_chain_skips_provider_blocked_by_guard() -> None:
+    guard = RecordingGuard(skip=frozenset({"gemini"}))
+    blocked = FakeProvider("gemini", extraction=VALID_EXTRACTION)
+    good = FakeProvider("groq", extraction=VALID_EXTRACTION, last_usage=(9, 2))
+    chain = AIChain([blocked, good], guard=guard)
+
+    result = await chain.extract(
+        "добавь самсу", "ru", ["cart_add"], [HINT], context=CONTEXT
+    )
+
+    assert result == VALID_EXTRACTION
+    assert blocked.extract_calls == 0
+    assert good.extract_calls == 1
+    assert guard.before_calls == [("gemini", "extract"), ("groq", "extract")]
+    assert [record["provider"] for record in guard.after_calls] == ["groq"]
+
+
+async def test_chain_rejects_invalid_response_without_fallback_and_records_it() -> None:
+    guard = RecordingGuard()
+    invalid = FakeProvider(
+        "gemini", extraction_error=AIResponseInvalidError("extraction_schema")
+    )
+    next_provider = FakeProvider("groq", extraction=VALID_EXTRACTION)
+    chain = AIChain([invalid, next_provider], guard=guard)
+
+    result = await chain.extract(
+        "добавь самсу", "ru", ["cart_add"], [HINT], context=CONTEXT
+    )
+
+    assert result is None
+    assert invalid.extract_calls == 1
+    assert next_provider.extract_calls == 0
+    assert len(guard.after_calls) == 1
+    assert guard.after_calls[0]["status"] == "invalid"
+    assert guard.after_calls[0]["error_code"] == "invalid_result"
+
+
+async def test_chain_records_provider_errors_and_fallbacks() -> None:
+    guard = RecordingGuard()
+    failing = FakeProvider("gemini", extraction_error=RuntimeError("boom"))
+    rate_limited = FakeProvider("cloudflare", extraction=None)
+    good = FakeProvider("groq", extraction=VALID_EXTRACTION)
+    chain = AIChain([failing, rate_limited, good], guard=guard)
+
+    result = await chain.extract(
+        "добавь самсу", "ru", ["cart_add"], [HINT], context=CONTEXT
+    )
+
+    assert result == VALID_EXTRACTION
+    assert [(r["provider"], r["status"]) for r in guard.after_calls] == [
+        ("gemini", "error"),
+        ("cloudflare", "empty"),
+        ("groq", "ok"),
+    ]
+    assert guard.after_calls[0]["error_code"] == "exception"
+    assert guard.after_calls[1]["error_code"] is None
+
+
+async def test_chain_records_typed_error_code() -> None:
+    class TypedError(RuntimeError):
+        code = "rate_limited"
+
+    guard = RecordingGuard()
+    failing = FakeProvider("gemini", extraction_error=TypedError())
+    chain = AIChain([failing], guard=guard)
+
+    assert (
+        await chain.extract(
+            "x", "ru", ["cart_add"], [HINT], context=CONTEXT
+        )
+        is None
+    )
+    assert guard.after_calls[0]["status"] == "error"
+    assert guard.after_calls[0]["error_code"] == "rate_limited"
+
+
+async def test_chain_call_without_context_does_not_touch_guard() -> None:
+    guard = RecordingGuard()
+    provider = FakeProvider("gemini", extraction=VALID_EXTRACTION)
+    chain = AIChain([provider], guard=guard)
+
+    assert await chain.extract("x", "ru", ["cart_add"], [HINT]) == VALID_EXTRACTION
+    assert guard.before_calls == []
+    assert guard.after_calls == []

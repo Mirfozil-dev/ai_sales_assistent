@@ -59,6 +59,12 @@ services:
         value: "8"
       - key: AI_TOTAL_TIMEOUT_MS
         value: "7000"
+      - key: AI_CUSTOMER_DAILY_LIMIT
+        value: "20"
+      - key: AI_CUSTOMER_COOLDOWN_SECONDS
+        value: "3"
+      - key: AI_ALERT_WINDOW_SECONDS
+        value: "900"
       - key: TIMEZONE
         value: Africa/Cairo
       - key: CURRENCY

@@ -1,0 +1,1195 @@
+"""Интеграционные тесты AI-слоя через webhook-процессор.
+
+Проверяется согласие, redaction, вызов AI только после согласия, ответы
+backend/БД вместо генерации, лимиты/предохранитель и деградация на кнопки.
+Нужен TEST_DATABASE_URL; таблицы очищаются перед каждым тестом.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from aiogram.types import Update
+from sqlalchemy import select, text
+
+from app.ai.base import (
+    AIResponseInvalidError,
+    CatalogHint,
+    ExtractionResult,
+    FaqMatchResult,
+    FaqSnippet,
+)
+from app.ai.chain import AIChain
+from app.ai.guard import AiUsageGuard
+from app.ai.policy import AiHandlerConfig
+from app.channels.base import OutboundMessage, SentMessage
+from app.channels.telegram.handlers import BotHandler
+from app.channels.telegram.keyboards import main_menu_keyboard
+from app.channels.telegram.webhook import WebhookProcessor
+from app.config import Settings
+from app.db.models.ai import AiInteraction, AiRuntimeState, AiUsageDaily
+from app.db.models.catalog import KnowledgeEntry, KnowledgeTranslation, Product
+from app.db.models.conversations import Conversation
+from app.db.models.customers import CustomerConsent
+from app.db.session import Database
+from app.domain.conversations.states import FlowState, HandlingMode
+from app.i18n.translator import get_translator
+from app.services.ai import AiService
+
+TEST_BOT_ID = 123456789
+FIXED_NOW = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
+
+TABLES_TO_TRUNCATE = (
+    "ai_interactions",
+    "ai_runtime_state",
+    "ai_usage_minute",
+    "ai_usage_daily",
+    "knowledge_translations",
+    "knowledge_entries",
+    "business_settings",
+    "order_status_history",
+    "order_items",
+    "orders",
+    "product_daily_stock",
+    "daily_product_capacities",
+    "daily_capacity",
+    "preorder_calendar",
+    "outbound_messages",
+    "conversation_messages",
+    "callback_tokens",
+    "conversations",
+    "customer_language_preferences",
+    "customer_consents",
+    "customer_channels",
+    "customers",
+    "telegram_updates",
+)
+
+
+class FakeMessaging:
+    def __init__(self) -> None:
+        self.sent: list[OutboundMessage] = []
+        self.callback_answers: list[dict[str, Any]] = []
+        self._next_id = 1000
+
+    async def send_text(self, message: OutboundMessage) -> SentMessage:
+        self.sent.append(message)
+        self._next_id += 1
+        return SentMessage(message_id=self._next_id)
+
+    async def edit_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+    ) -> None:  # pragma: no cover
+        return None
+
+    async def remove_reply_keyboard(self, chat_id: int) -> None:  # pragma: no cover
+        return None
+
+    async def answer_callback(
+        self,
+        callback_id: str,
+        *,
+        text: str | None = None,
+        show_alert: bool = False,
+    ) -> None:
+        self.callback_answers.append(
+            {"callback_id": callback_id, "text": text, "show_alert": show_alert}
+        )
+
+    async def send_chat_action(  # pragma: no cover
+        self, chat_id: int, action: str = "typing"
+    ) -> None:
+        return None
+
+
+def message_update(
+    update_id: int,
+    *,
+    text: str | None = "/start",
+    chat_id: int = 8001,
+    message_id: int = 10,
+) -> dict[str, Any]:
+    message: dict[str, Any] = {
+        "message_id": message_id,
+        "date": 1766500000,
+        "chat": {"id": chat_id, "type": "private"},
+        "from": {
+            "id": chat_id,
+            "is_bot": False,
+            "first_name": "Test",
+            "username": "tester",
+        },
+    }
+    if text is not None:
+        message["text"] = text
+    return {"update_id": update_id, "message": message}
+
+
+def location_update(
+    update_id: int,
+    *,
+    latitude: float,
+    longitude: float,
+    chat_id: int = 8001,
+    message_id: int = 10,
+) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": message_id,
+            "date": 1766500000,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {
+                "id": chat_id,
+                "is_bot": False,
+                "first_name": "Test",
+                "username": "tester",
+            },
+            "location": {"latitude": latitude, "longitude": longitude},
+        },
+    }
+
+
+def callback_update(
+    update_id: int,
+    *,
+    data: str,
+    callback_id: str,
+    chat_id: int = 8001,
+    message_id: int = 10,
+) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": callback_id,
+            "from": {
+                "id": chat_id,
+                "is_bot": False,
+                "first_name": "Test",
+                "username": "tester",
+            },
+            "chat_instance": "ci-1",
+            "data": data,
+            "message": {
+                "message_id": message_id,
+                "date": 1766500000,
+                "chat": {"id": chat_id, "type": "private"},
+                "from": {"id": TEST_BOT_ID, "is_bot": True, "first_name": "Bot"},
+                "text": "menu",
+            },
+        },
+    }
+
+
+class Driver:
+    def __init__(
+        self,
+        processor: WebhookProcessor,
+        messaging: FakeMessaging,
+        chat_id: int,
+        *,
+        start_update_id: int = 10_000,
+    ) -> None:
+        self.processor = processor
+        self.messaging = messaging
+        self.chat_id = chat_id
+        self.update_id = start_update_id
+        self.message_id = 100
+
+    def _next_update(self) -> int:
+        self.update_id += 1
+        return self.update_id
+
+    async def text(self, text: str) -> list[OutboundMessage]:
+        self.message_id += 1
+        before = len(self.messaging.sent)
+        await self.processor.process(
+            Update.model_validate(
+                message_update(
+                    self._next_update(),
+                    text=text,
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                )
+            )
+        )
+        return self.messaging.sent[before:]
+
+    async def location(self, latitude: float, longitude: float) -> list[OutboundMessage]:
+        self.message_id += 1
+        before = len(self.messaging.sent)
+        await self.processor.process(
+            Update.model_validate(
+                location_update(
+                    self._next_update(),
+                    latitude=latitude,
+                    longitude=longitude,
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                )
+            )
+        )
+        return self.messaging.sent[before:]
+
+    async def cb(
+        self, data: str
+    ) -> tuple[list[OutboundMessage], list[dict[str, Any]]]:
+        update_id = self._next_update()
+        before_sent = len(self.messaging.sent)
+        before_answers = len(self.messaging.callback_answers)
+        await self.processor.process(
+            Update.model_validate(
+                callback_update(
+                    update_id,
+                    data=data,
+                    callback_id=f"cb-{update_id}",
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                )
+            )
+        )
+        return (
+            self.messaging.sent[before_sent:],
+            self.messaging.callback_answers[before_answers:],
+        )
+
+    async def onboard(self, lang: str = "en") -> None:
+        await self.text("/start")
+        await self.cb(f"lang:{lang}")
+
+
+class RecordingProvider:
+    """Провайдер-заглушка: записывает всё, что хотел отправить AI."""
+
+    def __init__(
+        self,
+        name: str = "gemini",
+        *,
+        extraction: ExtractionResult | None = None,
+        faq: FaqMatchResult | None = None,
+        error: Exception | None = None,
+        faq_error: Exception | None = None,
+        last_usage: tuple[int | None, int | None] = (None, None),
+    ) -> None:
+        self.name = name
+        self.model = f"{name}-model"
+        self.last_usage = last_usage
+        self.extraction = extraction
+        self.faq = faq
+        self.error = error
+        self.faq_error = faq_error
+        self.extract_calls: list[dict[str, Any]] = []
+        self.faq_calls: list[dict[str, Any]] = []
+
+    async def extract(
+        self,
+        text: str,
+        locale: str,
+        allowed_intents: Sequence[str],
+        catalog_hints: Sequence[CatalogHint],
+    ) -> ExtractionResult | None:
+        self.extract_calls.append(
+            {
+                "text": text,
+                "locale": locale,
+                "allowed_intents": tuple(allowed_intents),
+                "catalog": [hint.model_dump() for hint in catalog_hints],
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return self.extraction
+
+    async def match_faq(
+        self,
+        question: str,
+        locale: str,
+        verified_faq_snippets: Sequence[FaqSnippet],
+    ) -> FaqMatchResult | None:
+        self.faq_calls.append(
+            {
+                "question": question,
+                "locale": locale,
+                "snippets": [snippet.model_dump() for snippet in verified_faq_snippets],
+            }
+        )
+        if self.faq_error is not None:
+            raise self.faq_error
+        return self.faq
+
+
+def make_settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "_env_file": None,
+        "environment": "test",
+        "ai_enabled": True,
+        "ai_provider_chain": "gemini,cloudflare,groq",
+        "ai_provider_chain_version": "v1",
+        "ai_policy_version": "v1",
+        "gemini_api_key": "AQ.test-key",
+        "ai_daily_request_limit": 60,
+        "ai_rpm_limit": 8,
+        "ai_customer_daily_limit": 20,
+        "ai_customer_cooldown_seconds": 0,
+        "ai_alert_window_seconds": 900,
+        "timezone": "Africa/Cairo",
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def build_ai_processor(
+    db: Database,
+    messaging: FakeMessaging,
+    providers: Sequence[RecordingProvider],
+    *,
+    settings: Settings | None = None,
+    clock: Callable[[], datetime] = lambda: FIXED_NOW,
+) -> WebhookProcessor:
+    resolved = settings or make_settings()
+    guard = AiUsageGuard(db.session_factory, resolved, clock=clock)
+    chain = AIChain(
+        list(providers),
+        total_timeout_ms=resolved.ai_total_timeout_ms,
+        guard=guard,
+    )
+    handler = BotHandler(
+        get_translator(),
+        clock=clock,
+        ai_config=AiHandlerConfig.from_settings(
+            resolved, chain.active_provider_names
+        ),
+    )
+    return WebhookProcessor(
+        bot_id=TEST_BOT_ID,
+        session_factory=db.session_factory,
+        messaging=messaging,
+        handler=handler,
+        lease_seconds=30,
+        bootstrap_owner_telegram_id=0,
+        ai_service=AiService(db.session_factory, chain),
+    )
+
+
+def callbacks(reply_markup: dict[str, Any] | None) -> list[str]:
+    assert reply_markup is not None
+    return [button["callback_data"] for row in reply_markup["inline_keyboard"] for button in row]
+
+
+def keyboard_buttons(reply_markup: dict[str, Any] | None) -> dict[str, str]:
+    assert reply_markup is not None
+    return {
+        button["callback_data"]: button["text"]
+        for row in reply_markup["inline_keyboard"]
+        for button in row
+    }
+
+
+async def product_ids(db: Database) -> dict[str, uuid.UUID]:
+    async with db.session_factory() as session:
+        rows = (await session.execute(select(Product))).scalars().all()
+        return {row.sku: row.id for row in rows}
+
+
+async def get_conversation(db: Database, chat_id: int) -> Conversation:
+    async with db.session_factory() as session:
+        return (
+            await session.execute(
+                select(Conversation).where(Conversation.external_chat_id == chat_id)
+            )
+        ).scalar_one()
+
+
+async def seed_knowledge(
+    db: Database,
+    key: str,
+    translations: dict[str, tuple[str, str]],
+    *,
+    sort_order: int = 0,
+) -> uuid.UUID:
+    async with db.session_factory() as session:
+        entry = KnowledgeEntry(
+            key=key, category="general", is_active=True, sort_order=sort_order
+        )
+        session.add(entry)
+        await session.flush()
+        for locale, (question, answer) in translations.items():
+            session.add(
+                KnowledgeTranslation(
+                    entry_id=entry.id,
+                    locale=locale,
+                    question=question,
+                    answer=answer,
+                )
+            )
+        await session.commit()
+        return entry.id
+
+
+async def grant_consent_via_prompt(driver: Driver, t: Any, locale: str = "en") -> None:
+    replies = await driver.text("hello")
+    assert replies[0].text.startswith(t.t(locale, "ai.consent.title"))
+    _, answers = await driver.cb("ai:consent:accept")
+    assert answers[0]["text"] is None
+
+
+@pytest.fixture
+async def db() -> AsyncIterator[Database]:
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL не задан — интеграционные тесты PostgreSQL пропущены")
+    database = Database(url)
+    try:
+        await database.ping()
+    except Exception as exc:
+        await database.dispose()
+        pytest.skip(f"PostgreSQL недоступен: {type(exc).__name__}")
+    try:
+        yield database
+    finally:
+        await database.dispose()
+
+
+@pytest.fixture
+async def clean_db(db: Database) -> AsyncIterator[Database]:
+    async with db.engine.begin() as connection:
+        await connection.execute(
+            text(f"TRUNCATE TABLE {', '.join(TABLES_TO_TRUNCATE)} RESTART IDENTITY CASCADE")
+        )
+    yield db
+
+
+# ---------- Согласие и /privacy ----------
+
+
+async def test_free_text_without_consent_prompts_and_ai_runs_only_after_consent(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="catalog", confidence=0.95),
+        last_usage=(11, 4),
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8001
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+
+    replies = await driver.text("hello")
+    assert len(replies) == 1
+    assert replies[0].text == (
+        t.t("en", "ai.consent.title")
+        + "\n\n"
+        + t.t("en", "ai.consent.text", active_providers="Google Gemini")
+    )
+    assert callbacks(replies[0].reply_markup) == [
+        "ai:consent:accept",
+        "ai:consent:decline",
+    ]
+    assert provider.extract_calls == []
+    async with clean_db.session_factory() as session:
+        assert list((await session.execute(select(CustomerConsent))).scalars()) == []
+        assert list((await session.execute(select(AiInteraction))).scalars()) == []
+        assert list((await session.execute(select(AiUsageDaily))).scalars()) == []
+
+    replies, answers = await driver.cb("ai:consent:accept")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "ai.consent.needs_resend")
+    async with clean_db.session_factory() as session:
+        consent = (await session.execute(select(CustomerConsent))).scalar_one()
+        assert consent.revoked_at is None
+        assert consent.policy_version == "v1"
+        assert consent.provider_chain_version == "v1"
+        assert consent.source == "consent_prompt"
+        consent_id = consent.id
+
+    replies = await driver.text("hello again")
+    assert len(provider.extract_calls) == 1
+    call = provider.extract_calls[0]
+    assert call["text"] == "hello again"
+    assert call["locale"] == "en"
+    assert set(call["allowed_intents"]) == {"catalog", "cart_add", "faq", "order", "other"}
+    assert {item["sku"] for item in call["catalog"]} == {
+        "samosa_beef",
+        "samosa_chicken",
+        "tomato_juice_1l",
+    }
+    for item in call["catalog"]:
+        assert set(item) == {"product_id", "sku", "name", "pack_size"}
+    payload_text = json.dumps(call, ensure_ascii=False)
+    # В AI не уходят цены, Telegram ID/username/имя клиента.
+    assert "price" not in payload_text.lower()
+    assert "110" not in payload_text and "EGP" not in payload_text
+    assert "tester" not in payload_text and "Test" not in payload_text
+    assert replies[0].text.startswith(t.t("en", "catalog.title"))
+
+    async with clean_db.session_factory() as session:
+        interaction = (await session.execute(select(AiInteraction))).scalar_one()
+        assert interaction.provider == "gemini"
+        assert interaction.model == "gemini-model"
+        assert interaction.purpose == "extract"
+        assert interaction.status == "ok"
+        assert interaction.consent_id == consent_id
+        assert interaction.input_tokens == 11 and interaction.output_tokens == 4
+        usage = await session.get(
+            AiUsageDaily, {"provider": "gemini", "usage_date": FIXED_NOW.date()}
+        )
+        assert usage is not None
+        assert usage.requests == 1 and usage.failures == 0
+        assert usage.input_tokens == 11 and usage.output_tokens == 4
+
+
+async def test_consent_callback_before_language_is_stale(clean_db: Database) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider()
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    driver = Driver(processor, messaging, 8002)
+    await driver.text("/start")  # экран выбора языка
+
+    replies, answers = await driver.cb("ai:consent:accept")
+    assert replies == []
+    assert answers[0]["text"] == t.t("en", "error.stale_button")
+    assert answers[0]["show_alert"] is True
+    assert provider.extract_calls == []
+
+
+async def test_consent_decline_buttons_mode_and_privacy_toggle(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="other", confidence=0.9)
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8003
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+
+    await driver.text("hello")
+    replies, answers = await driver.cb("ai:consent:decline")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "ai.consent.declined")
+    async with clean_db.session_factory() as session:
+        assert list((await session.execute(select(CustomerConsent))).scalars()) == []
+
+    # Отказ не сохраняется как согласие; повторно уведомление не навязывается.
+    replies = await driver.text("hello again")
+    assert replies[0].text == t.t("en", "ai.buttons_mode")
+    assert provider.extract_calls == []
+
+    replies = await driver.text("/privacy")
+    assert replies[0].text == (
+        t.t("en", "privacy.title")
+        + "\n\n"
+        + t.t(
+            "en",
+            "privacy.text",
+            active_providers="Google Gemini",
+            retention_days="30",
+        )
+    )
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept", "nav:menu"]
+
+    replies, answers = await driver.cb("privacy:ai:accept")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "ai.consent.granted")
+    async with clean_db.session_factory() as session:
+        consent = (await session.execute(select(CustomerConsent))).scalar_one()
+        assert consent.revoked_at is None and consent.source == "privacy"
+
+    replies = await driver.text("hello after consent")
+    assert len(provider.extract_calls) == 1
+    assert replies[0].text == t.t("en", "ai.not_understood")
+
+
+async def test_consent_prompt_reappears_on_chain_or_policy_version_change(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="other", confidence=0.9)
+    )
+    chat_id = 8004
+    processor_v1 = build_ai_processor(clean_db, messaging, [provider])
+    driver = Driver(processor_v1, messaging, chat_id, start_update_id=10_000)
+    await driver.onboard("en")
+    replies = await driver.text("hello")
+    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
+
+    # Новая версия цепочки: кнопка согласия от старого запроса уже устарела.
+    processor_v2 = build_ai_processor(
+        clean_db,
+        messaging,
+        [provider],
+        settings=make_settings(ai_provider_chain_version="v2"),
+    )
+    driver_v2 = Driver(processor_v2, messaging, chat_id, start_update_id=11_000)
+    driver_v2.message_id = 500  # уникальные message_id для дедупликации update
+    replies, answers = await driver_v2.cb("ai:consent:accept")
+    assert replies == []
+    assert answers[0]["text"] == t.t("en", "error.stale_button")
+    async with clean_db.session_factory() as session:
+        assert list((await session.execute(select(CustomerConsent))).scalars()) == []
+    await driver.cb("ai:consent:decline")
+
+    # Согласие (и отказ) на новой версии цепочки запрашиваются заново.
+    replies = await driver_v2.text("hello v2")
+    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
+    assert provider.extract_calls == []
+    await driver_v2.cb("ai:consent:accept")
+    replies = await driver_v2.text("after accept v2")
+    assert len(provider.extract_calls) == 1
+    async with clean_db.session_factory() as session:
+        rows = list((await session.execute(select(CustomerConsent))).scalars())
+        assert [(row.policy_version, row.provider_chain_version) for row in rows] == [
+            ("v1", "v2")
+        ]
+        assert all(row.revoked_at is None for row in rows)
+
+    # Новая версия политики: снова требуется согласие.
+    processor_p2 = build_ai_processor(
+        clean_db,
+        messaging,
+        [provider],
+        settings=make_settings(
+            ai_provider_chain_version="v2", ai_policy_version="v2"
+        ),
+    )
+    driver_p2 = Driver(processor_p2, messaging, chat_id, start_update_id=12_000)
+    driver_p2.message_id = 900
+    replies = await driver_p2.text("hello policy v2")
+    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
+    assert len(provider.extract_calls) == 1
+    await driver_p2.cb("ai:consent:accept")
+    replies = await driver_p2.text("after accept policy v2")
+    assert len(provider.extract_calls) == 2
+    async with clean_db.session_factory() as session:
+        rows = list((await session.execute(select(CustomerConsent))).scalars())
+        assert {(row.policy_version, row.provider_chain_version) for row in rows} == {
+            ("v1", "v2"),
+            ("v2", "v2"),
+        }
+
+
+async def test_consent_revoke_via_privacy(clean_db: Database) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="other", confidence=0.9)
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8005
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+    await grant_consent_via_prompt(driver, t)
+
+    replies = await driver.text("/privacy")
+    assert "Google Gemini" in replies[0].text
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:revoke", "nav:menu"]
+
+    replies, answers = await driver.cb("privacy:ai:revoke")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "ai.consent.revoked")
+    async with clean_db.session_factory() as session:
+        consent = (await session.execute(select(CustomerConsent))).scalar_one()
+        assert consent.revoked_at == FIXED_NOW
+
+    # После отзыва AI не вызывается: снова показывается запрос согласия.
+    replies = await driver.text("hello again")
+    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
+    assert callbacks(replies[0].reply_markup) == [
+        "ai:consent:accept",
+        "ai:consent:decline",
+    ]
+    # Старая кнопка «Отозвать» уже не активна (нет согласия), а /privacy снова предлагает включить.
+    replies = await driver.text("/privacy")
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept", "nav:menu"]
+
+
+# ---------- Redaction и запрет PII ----------
+
+
+async def test_sensitive_text_and_location_are_never_sent_to_ai(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="other", confidence=0.9)
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8006
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+    await grant_consent_via_prompt(driver, t)
+    assert provider.extract_calls == []
+
+    for sensitive in (
+        "my phone is +20 100 123 4567",
+        "email me at client@example.com",
+        "street 12, building 3",
+        "order #12345",
+        "my name is John",
+        "IBAN EG380019000500000000263180002",
+        "30.044400, 31.235700",
+    ):
+        replies = await driver.text(sensitive)
+        assert replies[0].text == t.t("en", "ai.pii_blocked"), sensitive
+
+    replies = await driver.location(30.0444, 31.2357)
+    assert replies[0].text == t.t("en", "error.open_menu")
+    assert provider.extract_calls == []
+
+    # Чистый текст после этого по-прежнему обрабатывается AI.
+    replies = await driver.text("what drinks do you have")
+    assert replies[0].text == t.t("en", "ai.not_understood")
+    assert len(provider.extract_calls) == 1
+    assert provider.extract_calls[0]["text"] == "what drinks do you have"
+
+
+# ---------- Извлечение намерения, корзина и FAQ ----------
+
+
+async def test_ai_cart_add_offers_backend_priced_options_and_waits_for_confirmation(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    ids = await product_ids(clean_db)
+    provider = RecordingProvider(
+        extraction=ExtractionResult(
+            intent="cart_add",
+            confidence=0.92,
+            product_id=str(ids["samosa_beef"]),
+            quantity=8,
+            fulfillment_mode="delivery",
+            language="en",
+        )
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8007
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+    await grant_consent_via_prompt(driver, t)
+
+    replies = await driver.text("I want 8 beef samosas")
+    assert replies[0].text == t.t("en", "ai.add_clarify")
+    buttons = keyboard_buttons(replies[0].reply_markup)
+    # 8 штук = 2 упаковки по 4; цены и итог считает backend из БД.
+    assert buttons["ai:add:samosa_beef:2"] == t.t(
+        "en",
+        "ai.add_option",
+        name="Beef samosa",
+        qty="2",
+        unit="pack of 4 pcs",
+        total="220.00 EGP",
+    )
+    assert buttons["ai:add:samosa_beef:3"] == t.t(
+        "en",
+        "ai.add_option",
+        name="Beef samosa",
+        qty="3",
+        unit="pack of 4 pcs",
+        total="330.00 EGP",
+    )
+    assert list(buttons)[-1] == "nav:menu"
+    # До подтверждения корзина не меняется.
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.context.get("cart_items") in (None, [])
+
+    # Неверное нажатие не меняет корзину и получает понятный ответ.
+    replies, answers = await driver.cb("ai:add:samosa_beef:0")
+    assert replies == []
+    assert answers[0]["text"] == t.t("en", "error.invalid_quantity")
+    assert answers[0]["show_alert"] is True
+
+    replies, answers = await driver.cb("ai:add:samosa_beef:2")
+    assert answers[0]["text"] is None
+    assert "Beef samosa: 2 × pack of 4 pcs — 220.00 EGP" in replies[0].text
+    assert "Total: 220.00 EGP" in replies[0].text
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.CART
+    assert [entry["units"] for entry in conversation.context["cart_items"]] == [2]
+
+    # «2 самсы» меньше упаковки: backend предлагает 1 или 2 упаковки,
+    # никогда не создавая позицию на 2 шт. в обход кратности 4.
+    provider.extraction = ExtractionResult(
+        intent="cart_add",
+        confidence=0.9,
+        product_id=str(ids["samosa_beef"]),
+        quantity=2,
+    )
+    replies = await driver.text("maybe 2 samosas")
+    buttons = keyboard_buttons(replies[0].reply_markup)
+    assert "ai:add:samosa_beef:1" in buttons and "ai:add:samosa_beef:2" in buttons
+    assert "220.00 EGP" in buttons["ai:add:samosa_beef:2"]
+    replies, answers = await driver.cb("ai:add:samosa_beef:1")
+    assert answers[0]["text"] is None
+    assert "Beef samosa: 3 × pack of 4 pcs — 330.00 EGP" in replies[0].text
+
+    # В payload AI не попадают состав заказа, username, ID чата и имя.
+    provider.extraction = ExtractionResult(intent="other", confidence=0.9)
+    await driver.text("hello from cart")
+    payload_text = json.dumps(provider.extract_calls[-1], ensure_ascii=False)
+    assert "cart_items" not in payload_text.lower()
+    assert "units" not in payload_text.lower()
+    assert "220.00" not in payload_text and "330.00" not in payload_text
+    assert "tester" not in payload_text and str(chat_id) not in payload_text
+    assert "Test" not in payload_text
+
+
+async def test_ai_faq_returns_db_translation_and_filters_price_entries(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    faq_ok = await seed_knowledge(
+        clean_db,
+        "faq-payment",
+        {
+            "ar": ("كيف أدفع؟", "الدفع نقدًا عند الاستلام."),
+            "en": ("How do I pay?", "You pay cash on receipt."),
+        },
+    )
+    await seed_knowledge(
+        clean_db,
+        "faq-delivery",
+        {"en": ("How much is delivery?", "Delivery costs 100 EGP.")},
+        sort_order=1,
+    )
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="faq", confidence=0.9),
+        faq=FaqMatchResult(knowledge_entry_id=str(faq_ok), confidence=0.85),
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8008
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("ar")
+
+    replies = await driver.text("hello")
+    consent_text = (
+        t.t("ar", "ai.consent.title")
+        + "\n\n"
+        + t.t("ar", "ai.consent.text", active_providers="Google Gemini")
+    )
+    assert replies[0].text == consent_text
+    await driver.cb("ai:consent:accept")
+
+    replies = await driver.text("كيف أدفع؟")
+    assert len(provider.extract_calls) == 1
+    assert provider.extract_calls[0]["locale"] == "ar"
+    assert provider.extract_calls[0]["text"] == "كيف أدفع؟"
+    assert len(provider.faq_calls) == 1
+    faq_call = provider.faq_calls[0]
+    assert faq_call["question"] == "كيف أدفع؟"
+    assert [item["knowledge_entry_id"] for item in faq_call["snippets"]] == [
+        str(faq_ok)
+    ]
+    # Ответ — локализованный текст из knowledge_translations, а не текст AI.
+    assert replies[0].text == "الدفع نقدًا عند الاستلام."
+    assert replies[0].reply_markup == main_menu_keyboard(t, "ar", include_about=True)
+
+    # Неизвестный ID записи FAQ отклоняется без fallback: клиент получает
+    # шаблонный ответ, а не сгенерированный текст, и следующий провайдер не зовётся.
+    provider.faq = FaqMatchResult(knowledge_entry_id="ghost-entry", confidence=0.9)
+    replies = await driver.text("سؤال آخر")
+    assert replies[0].text == t.t("ar", "ai.not_understood")
+    assert len(provider.faq_calls) == 2
+
+
+async def test_ai_invalid_product_or_schema_is_rejected_without_fallback(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    settings = make_settings(
+        ai_provider_chain="gemini,groq", groq_api_key="gsk-test-key"
+    )
+
+    # 1) Валидная схема, но неизвестный товар.
+    first = RecordingProvider(
+        "gemini",
+        extraction=ExtractionResult(
+            intent="cart_add", confidence=0.9, product_id="ghost-product"
+        ),
+    )
+    second = RecordingProvider(
+        "groq", extraction=ExtractionResult(intent="catalog", confidence=0.9)
+    )
+    processor = build_ai_processor(
+        clean_db, messaging, [first, second], settings=settings
+    )
+    driver = Driver(processor, messaging, 8009, start_update_id=20_000)
+    await driver.onboard("en")
+    await grant_consent_via_prompt(driver, t)
+
+    replies = await driver.text("add ghost")
+    assert replies[0].text == t.t("en", "error.ai_unavailable")
+    assert len(first.extract_calls) == 1
+    assert second.extract_calls == []
+
+    # 2) Структурно невалидный ответ провайдера (лишние поля/цена).
+    bad = RecordingProvider(
+        "gemini", error=AIResponseInvalidError("extraction_schema")
+    )
+    second2 = RecordingProvider(
+        "groq", extraction=ExtractionResult(intent="catalog", confidence=0.9)
+    )
+    processor2 = build_ai_processor(
+        clean_db, messaging, [bad, second2], settings=settings
+    )
+    driver2 = Driver(processor2, messaging, 8010, start_update_id=21_000)
+    await driver2.onboard("en")
+    await grant_consent_via_prompt(driver2, t)
+
+    replies = await driver2.text("add something")
+    assert replies[0].text == t.t("en", "error.ai_unavailable")
+    assert len(bad.extract_calls) == 1
+    assert second2.extract_calls == []
+
+    async with clean_db.session_factory() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(AiInteraction).order_by(AiInteraction.created_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 2
+        assert {row.provider for row in rows} == {"gemini"}
+        assert all(row.status == "invalid" for row in rows)
+        assert all(row.error_code == "invalid_result" for row in rows)
+        assert all(row.consent_id is not None for row in rows)
+        # Невалидный ответ не открывает предохранитель.
+        assert (await session.get(AiRuntimeState, "gemini")) is None
+
+
+# ---------- Fallback, лимиты, предохранитель и деградация ----------
+
+
+async def test_ai_fallback_failure_records_usage_and_buttons_keep_working(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    notified: list[tuple[str, ...]] = []
+
+    async def notifier(providers: tuple[str, ...]) -> None:
+        notified.append(providers)
+
+    settings = make_settings(
+        ai_provider_chain="gemini,groq", groq_api_key="gsk-test-key"
+    )
+    first = RecordingProvider("gemini", error=TimeoutError())
+    second = RecordingProvider(
+        "groq",
+        extraction=ExtractionResult(intent="catalog", confidence=0.9),
+        last_usage=(20, 6),
+    )
+    guard = AiUsageGuard(
+        clean_db.session_factory, settings, clock=lambda: FIXED_NOW, notifier=notifier
+    )
+    chain = AIChain([first, second], guard=guard)
+    handler = BotHandler(
+        get_translator(),
+        clock=lambda: FIXED_NOW,
+        ai_config=AiHandlerConfig.from_settings(settings, chain.active_provider_names),
+    )
+    processor = WebhookProcessor(
+        bot_id=TEST_BOT_ID,
+        session_factory=clean_db.session_factory,
+        messaging=messaging,
+        handler=handler,
+        lease_seconds=30,
+        bootstrap_owner_telegram_id=0,
+        ai_service=AiService(clean_db.session_factory, chain),
+    )
+    chat_id = 8011
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+    await grant_consent_via_prompt(driver, t)
+
+    # Gemini упал по таймауту → успех Groq; один вызов каждого провайдера.
+    replies = await driver.text("show me the menu")
+    assert len(first.extract_calls) == 1
+    assert len(second.extract_calls) == 1
+    assert replies[0].text.startswith(t.t("en", "catalog.title"))
+    assert notified == []
+
+    async with clean_db.session_factory() as session:
+        rows = list((await session.execute(select(AiInteraction))).scalars())
+        by_provider = {row.provider: row for row in rows}
+        assert set(by_provider) == {"gemini", "groq"}
+        assert by_provider["gemini"].status == "error"
+        assert by_provider["gemini"].error_code == "timeout"
+        assert by_provider["gemini"].input_tokens is None
+        assert by_provider["groq"].status == "ok"
+        assert by_provider["groq"].error_code is None
+        assert by_provider["groq"].input_tokens == 20
+        assert by_provider["groq"].output_tokens == 6
+        assert all(row.consent_id is not None for row in rows)
+
+        gemini_usage = await session.get(
+            AiUsageDaily, {"provider": "gemini", "usage_date": FIXED_NOW.date()}
+        )
+        groq_usage = await session.get(
+            AiUsageDaily, {"provider": "groq", "usage_date": FIXED_NOW.date()}
+        )
+        assert gemini_usage is not None
+        assert (gemini_usage.requests, gemini_usage.failures) == (1, 1)
+        assert groq_usage is not None
+        assert (groq_usage.requests, groq_usage.failures) == (1, 0)
+        assert (groq_usage.input_tokens, groq_usage.output_tokens) == (20, 6)
+        gemini_state = await session.get(AiRuntimeState, "gemini")
+        assert gemini_state is not None and gemini_state.open_until is not None
+        groq_state = await session.get(AiRuntimeState, "groq")
+        assert groq_state is not None and groq_state.open_until is None
+
+    # Теперь падает и Groq, а Gemini уже открыт предохранителем: цепочка
+    # не дёргает Gemini повторно и деградирует без исключений.
+    second.error = RuntimeError("provider down")
+    replies = await driver.text("one more question")
+    assert len(first.extract_calls) == 1
+    assert len(second.extract_calls) == 2
+    assert replies[0].text == t.t("en", "error.ai_unavailable")
+    assert replies[0].reply_markup == main_menu_keyboard(t, "en", include_about=True)
+    # Открыты все настроенные провайдеры → владельцу уведомление один раз на окно.
+    assert notified == [("gemini", "groq")]
+
+    # Третий текст: оба провайдера пропущены предохранителем, уведомления нет.
+    replies = await driver.text("third message")
+    assert len(first.extract_calls) == 1
+    assert len(second.extract_calls) == 2
+    assert replies[0].text == t.t("en", "error.ai_unavailable")
+    assert notified == [("gemini", "groq")]
+
+    # Кнопки и заказ продолжают работать при полном отказе AI.
+    replies, answers = await driver.cb("menu:order")
+    assert answers[0]["text"] is None
+    assert replies[0].text.startswith(t.t("en", "catalog.title"))
+    replies, answers = await driver.cb("cat:add:samosa_beef")
+    assert answers[0]["text"] is None
+    assert "Beef samosa: 1 × pack of 4 pcs — 110.00 EGP" in replies[0].text
+
+    async with clean_db.session_factory() as session:
+        marker = await session.get(AiRuntimeState, "__all__")
+        assert marker is not None and marker.last_notified_at == FIXED_NOW
+        second_usage = await session.get(
+            AiUsageDaily, {"provider": "groq", "usage_date": FIXED_NOW.date()}
+        )
+        assert second_usage is not None
+        assert (second_usage.requests, second_usage.failures) == (2, 1)
+
+
+async def test_ai_daily_limit_degrades_without_breaking_buttons(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="other", confidence=0.9),
+        last_usage=(3, 1),
+    )
+    settings = make_settings(ai_daily_request_limit=1, ai_customer_cooldown_seconds=0)
+    processor = build_ai_processor(
+        clean_db, messaging, [provider], settings=settings
+    )
+    driver = Driver(processor, messaging, 8012)
+    await driver.onboard("en")
+    await grant_consent_via_prompt(driver, t)
+
+    replies = await driver.text("hello")
+    assert replies[0].text == t.t("en", "ai.not_understood")
+    assert len(provider.extract_calls) == 1
+
+    replies = await driver.text("hello again")
+    assert replies[0].text == t.t("en", "error.ai_unavailable")
+    assert len(provider.extract_calls) == 1
+
+    async with clean_db.session_factory() as session:
+        usage = await session.get(
+            AiUsageDaily, {"provider": "gemini", "usage_date": FIXED_NOW.date()}
+        )
+        assert usage is not None
+        assert (usage.requests, usage.failures) == (1, 0)
+        assert list((await session.execute(select(AiInteraction))).scalars())
+
+    replies, answers = await driver.cb("menu:order")
+    assert answers[0]["text"] is None
+    assert replies[0].text.startswith(t.t("en", "catalog.title"))
+
+
+async def test_ai_disabled_or_without_providers_returns_unavailable_without_prompt(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    for index, overrides in enumerate(
+        ({"ai_enabled": False}, {"ai_enabled": True})
+    ):
+        settings = make_settings(**overrides)
+        processor = build_ai_processor(clean_db, messaging, [], settings=settings)
+        chat_id = 8020 + index
+        driver = Driver(
+            processor, messaging, chat_id, start_update_id=30_000 + index * 100
+        )
+        await driver.onboard("en")
+        replies = await driver.text("hello")
+        assert replies[0].text == t.t("en", "error.ai_unavailable")
+        assert replies[0].reply_markup == main_menu_keyboard(t, "en", include_about=True)
+        async with clean_db.session_factory() as session:
+            assert list((await session.execute(select(CustomerConsent))).scalars()) == []
+            assert list((await session.execute(select(AiInteraction))).scalars()) == []
+
+        # Кнопки каталога работают сразу, без согласия и AI.
+        replies, answers = await driver.cb("menu:order")
+        assert answers[0]["text"] is None
+        assert replies[0].text.startswith(t.t("en", "catalog.title"))
+
+
+async def test_ai_is_not_called_in_human_mode(clean_db: Database) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="other", confidence=0.9)
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8013
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+    await grant_consent_via_prompt(driver, t)
+    assert provider.extract_calls == []
+
+    async with clean_db.session_factory() as session:
+        conversation = (
+            await session.execute(
+                select(Conversation).where(Conversation.external_chat_id == chat_id)
+            )
+        ).scalar_one()
+        conversation.handling_mode = HandlingMode.HUMAN
+        await session.commit()
+
+    replies = await driver.text("hello")
+    assert replies == []
+    assert provider.extract_calls == []
+    replies, answers = await driver.cb("menu:order")
+    assert replies == []
+    assert answers[0]["text"] == t.t("en", "support.human_mode")

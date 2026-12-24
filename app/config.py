@@ -110,6 +110,11 @@ class Settings(BaseSettings):
     ai_daily_request_limit: int = 60
     ai_rpm_limit: int = 8
     ai_total_timeout_ms: int = 7000
+    # Per-customer антиспам: сколько extract-вызовов в бизнес-день и пауза между ними.
+    ai_customer_daily_limit: int = 20
+    ai_customer_cooldown_seconds: int = 3
+    # Окно дедупликации уведомления администраторам о полном отказе AI.
+    ai_alert_window_seconds: int = 900
 
     # ---------- Хранение и блокировки ----------
     message_retention_days: int = 30
@@ -156,6 +161,26 @@ class Settings(BaseSettings):
         if unknown:
             raise ValueError(f"AI_PROVIDER_CHAIN: неизвестные провайдеры: {', '.join(unknown)}")
         return ",".join(providers)
+
+    @field_validator(
+        "ai_daily_request_limit",
+        "ai_rpm_limit",
+        "ai_total_timeout_ms",
+        "ai_customer_daily_limit",
+        "ai_alert_window_seconds",
+    )
+    @classmethod
+    def _validate_positive_ai_limit(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("Лимиты AI должны быть положительными")
+        return value
+
+    @field_validator("ai_customer_cooldown_seconds")
+    @classmethod
+    def _validate_cooldown(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("AI_CUSTOMER_COOLDOWN_SECONDS не может быть отрицательным")
+        return value
 
     @field_validator("database_url", "database_direct_url")
     @classmethod

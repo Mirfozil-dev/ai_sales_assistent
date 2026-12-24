@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
 from typing import Any
 
 import httpx
 import pytest
 
-from app.ai.base import AIProvider, CatalogHint, ExtractionResult, FaqMatchResult, FaqSnippet
+from app.ai.base import (
+    AIProvider,
+    AIResponseInvalidError,
+    CatalogHint,
+    ExtractionResult,
+    FaqMatchResult,
+    FaqSnippet,
+)
 from app.ai.factory import build_ai_chain
 from app.ai.gemini import GeminiProvider, GeminiProviderError
 from app.config import Settings
@@ -32,19 +38,24 @@ EXTRACTION_JSON = {
 FAQ_JSON = {"knowledge_entry_id": "faq-payment", "confidence": 0.8}
 
 
-def _gemini_response(payload: Any, *, status_code: int = 200) -> httpx.Response:
+def _gemini_response(
+    payload: Any,
+    *,
+    status_code: int = 200,
+    usage: dict[str, Any] | None = None,
+) -> httpx.Response:
     text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
-    return httpx.Response(
-        status_code,
-        json={
-            "candidates": [
-                {
-                    "content": {"role": "model", "parts": [{"text": text}]},
-                    "finishReason": "STOP",
-                }
-            ]
-        },
-    )
+    body: dict[str, Any] = {
+        "candidates": [
+            {
+                "content": {"role": "model", "parts": [{"text": text}]},
+                "finishReason": "STOP",
+            }
+        ]
+    }
+    if usage is not None:
+        body["usageMetadata"] = usage
+    return httpx.Response(status_code, json=body)
 
 
 def _provider(handler: Any) -> GeminiProvider:
@@ -120,24 +131,50 @@ async def test_provider_accepts_code_fenced_json_and_faq_match() -> None:
     assert result == FaqMatchResult(knowledge_entry_id="faq-payment", confidence=0.8)
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        "not json at all",
-        "[]",
-        json.dumps({**EXTRACTION_JSON, "extra_field": "boom"}),
-        json.dumps({**EXTRACTION_JSON, "confidence": 2.0}),
-        json.dumps({**EXTRACTION_JSON, "quantity": 0}),
-        json.dumps({key: value for key, value in EXTRACTION_JSON.items() if key != "intent"}),
-    ],
-)
-async def test_provider_returns_none_for_malformed_extraction(payload: str) -> None:
+@pytest.mark.parametrize("payload", ["not json at all", "[]"])
+async def test_provider_returns_none_for_non_object_json(payload: str) -> None:
     provider = _provider(lambda request: _gemini_response(payload))
     try:
         result = await provider.extract("текст", "ru", ["cart_add"], [HINT])
     finally:
         await provider.close()
     assert result is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        json.dumps({**EXTRACTION_JSON, "extra_field": "boom"}),
+        json.dumps({**EXTRACTION_JSON, "price": "110 EGP"}),
+        json.dumps({**EXTRACTION_JSON, "confidence": 2.0}),
+        json.dumps({**EXTRACTION_JSON, "quantity": 0}),
+        json.dumps({key: value for key, value in EXTRACTION_JSON.items() if key != "intent"}),
+    ],
+)
+async def test_provider_rejects_structurally_invalid_extraction(payload: str) -> None:
+    provider = _provider(lambda request: _gemini_response(payload))
+    try:
+        with pytest.raises(AIResponseInvalidError) as exc_info:
+            await provider.extract("текст", "ru", ["cart_add"], [HINT])
+    finally:
+        await provider.close()
+    assert exc_info.value.code == "invalid_result"
+
+
+async def test_provider_captures_usage_metadata_tokens() -> None:
+    provider = _provider(
+        lambda request: _gemini_response(
+            json.dumps(EXTRACTION_JSON),
+            usage={"promptTokenCount": 12, "candidatesTokenCount": 7},
+        )
+    )
+    try:
+        assert provider.last_usage == (None, None)
+        result = await provider.extract("Две упаковки", "ru", ["cart_add"], [HINT])
+        assert result is not None
+        assert provider.last_usage == (12, 7)
+    finally:
+        await provider.close()
 
 
 async def test_provider_returns_none_for_empty_or_blocked_candidates() -> None:
@@ -273,22 +310,30 @@ async def test_factory_chain_returns_none_when_provider_fails() -> None:
     assert chain.active_provider_names == ("gemini",)
 
 
-async def test_provider_handles_valid_faq_result_none_for_unknown_shape() -> None:
-    payloads = [
-        json.dumps({"knowledge_entry_id": "faq-payment", "confidence": 0.8}),
+async def test_provider_handles_valid_faq_result_and_rejects_bad_shape() -> None:
+    valid = json.dumps({"knowledge_entry_id": "faq-payment", "confidence": 0.8})
+    provider = _provider(lambda request: _gemini_response(valid))
+    try:
+        assert await provider.match_faq("вопрос", "ru", [SNIPPET]) == FaqMatchResult(
+            knowledge_entry_id="faq-payment", confidence=0.8
+        )
+    finally:
+        await provider.close()
+
+    for payload in (
         json.dumps({"knowledge_entry_id": "faq-payment"}),
         json.dumps({"knowledge_entry_id": "faq-payment", "confidence": "high"}),
-        "[]",
-    ]
-    expected: Sequence[FaqMatchResult | None] = [
-        FaqMatchResult(knowledge_entry_id="faq-payment", confidence=0.8),
-        None,
-        None,
-        None,
-    ]
-    for payload, want in zip(payloads, expected, strict=True):
+        json.dumps({"knowledge_entry_id": "faq-payment", "confidence": 0.8, "price": "50"}),
+    ):
         provider = _provider(lambda request, value=payload: _gemini_response(value))
         try:
-            assert await provider.match_faq("вопрос", "ru", [SNIPPET]) == want
+            with pytest.raises(AIResponseInvalidError):
+                await provider.match_faq("вопрос", "ru", [SNIPPET])
         finally:
             await provider.close()
+
+    provider = _provider(lambda request: _gemini_response("[]"))
+    try:
+        assert await provider.match_faq("вопрос", "ru", [SNIPPET]) is None
+    finally:
+        await provider.close()

@@ -78,6 +78,82 @@ def main_menu_keyboard(
     return {"inline_keyboard": rows}
 
 
+def ai_consent_inline_keyboard(translator: Translator, locale: str) -> dict[str, Any]:
+    """Согласие на AI: «Продолжить с AI» / «Только кнопки»."""
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": translator.t(locale, "ai.consent.accept"),
+                    "callback_data": "ai:consent:accept",
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "ai.consent.buttons_only"),
+                    "callback_data": "ai:consent:decline",
+                }
+            ],
+        ]
+    }
+
+
+def privacy_inline_keyboard(
+    translator: Translator, locale: str, *, has_consent: bool
+) -> dict[str, Any]:
+    """Кнопка включения/отзыва согласия AI и переход в главное меню."""
+    action = (
+        {
+            "text": translator.t(locale, "privacy.ai_revoke"),
+            "callback_data": "privacy:ai:revoke",
+        }
+        if has_consent
+        else {
+            "text": translator.t(locale, "privacy.ai_enable"),
+            "callback_data": "privacy:ai:accept",
+        }
+    )
+    return {
+        "inline_keyboard": [
+            [action],
+            [
+                {
+                    "text": translator.t(locale, "menu.title"),
+                    "callback_data": "nav:menu",
+                }
+            ],
+        ]
+    }
+
+
+def ai_add_options_inline_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    sku: str,
+    options: list[tuple[int, str]],
+) -> dict[str, Any]:
+    """Варианты количества, распознанные AI: ``ai:add:{sku}:{units}`` → корзина."""
+    rows: list[list[dict[str, str]]] = [
+        [
+            {
+                "text": label,
+                "callback_data": f"ai:add:{sku}:{units}",
+            }
+        ]
+        for units, label in options
+    ]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "menu.title"),
+                "callback_data": "nav:menu",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
 def location_request_keyboard(button_text: str) -> dict[str, Any]:
     """Временная reply-клавиатура с одной кнопкой «Отправить локацию».
 

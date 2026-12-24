@@ -20,6 +20,9 @@ from contextlib import suppress
 
 from aiogram.types import Update
 
+from app.ai.factory import build_ai_chain
+from app.ai.guard import AiUsageGuard
+from app.ai.policy import AiHandlerConfig
 from app.channels.telegram.client import TelegramAPIClient, TelegramAPIError
 from app.channels.telegram.handlers import BotHandler
 from app.channels.telegram.webhook import ALLOWED_UPDATES, WebhookProcessor
@@ -27,6 +30,8 @@ from app.config import Settings, get_settings, is_placeholder
 from app.db.session import Database
 from app.i18n.translator import get_translator
 from app.logging_setup import configure_logging
+from app.services.ai import AiService
+from app.services.ai_alerts import make_owner_notifier
 
 logger = logging.getLogger("app.polling")
 
@@ -95,13 +100,27 @@ async def _run(settings: Settings) -> int:
 
     translator = get_translator()
     client = TelegramAPIClient(settings.telegram_bot_token, timeout=40.0)
+    ai_guard = AiUsageGuard(
+        database.session_factory,
+        settings,
+        notifier=make_owner_notifier(client, settings.bootstrap_owner_telegram_id),
+    )
+    ai_chain = build_ai_chain(settings, guard=ai_guard)
+    ai_service = AiService(database.session_factory, ai_chain)
+    ai_config = AiHandlerConfig.from_settings(settings, ai_chain.active_provider_names)
     processor = WebhookProcessor(
         bot_id=settings.telegram_bot_id,
         session_factory=database.session_factory,
         messaging=client,
-        handler=BotHandler(translator),
+        handler=BotHandler(translator, ai_config=ai_config),
         lease_seconds=settings.conversation_lease_seconds,
         bootstrap_owner_telegram_id=settings.bootstrap_owner_telegram_id,
+        ai_service=ai_service,
+    )
+    print(
+        "AI: "
+        + (", ".join(ai_chain.active_provider_names) or "нет активных провайдеров"),
+        flush=True,
     )
 
     stop = asyncio.Event()
@@ -143,6 +162,7 @@ async def _run(settings: Settings) -> int:
         print(f"Не удалось запустить polling: {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
+        await ai_chain.aclose()
         await client.close()
         await database.dispose()
     return 0
