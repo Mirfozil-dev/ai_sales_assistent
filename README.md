@@ -21,51 +21,48 @@ Telegram-ассистент для продажи самсы и домашнег
 Дальше (этап 2): ORM-модели и первая миграция, репозитории, дедупликация `telegram_updates`,
 outbox, `/start` и выбор языка, деплой на Render Free + Neon Free.
 
-## Быстрый старт
+## Быстрый старт (локально)
 
-Нужен Python 3.12+.
-
-```bash
-cd ~/Desktop/Projects/AI_Sales_Assistent
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-
-cp .env.example .env      # заглушки можно оставить для локального запуска
-docker compose up -d db   # PostgreSQL для разработки (порт 5432)
-uvicorn app.main:app --reload --port 8000
-```
-
-Проверки:
+Нужны Python 3.12+, Docker Desktop и токен бота из BotFather. Подробная инструкция —
+в [docs/LOCAL_DEV.md](docs/LOCAL_DEV.md).
 
 ```bash
-pytest
-ruff check app tests scripts
+cp .env.example .env          # впишите TELEGRAM_BOT_TOKEN из BotFather (файл в .gitignore)
+./scripts/local.sh setup      # .venv, зависимости, PostgreSQL в Docker, миграции, проверка
+./scripts/local.sh polling    # запуск бота через long polling (без туннеля и webhook)
 ```
 
-Запуск только приложения в Docker (вместе с БД):
+Бот запущен, пока процесс работает в терминале (`Ctrl+C` — остановить). В фоне:
+`./scripts/local.sh polling --background`, статус — `./scripts/local.sh status`,
+остановка — `./scripts/local.sh stop`.
+
+Другие команды скрипта:
 
 ```bash
-docker compose up --build
+./scripts/local.sh db                   # только поднять PostgreSQL
+./scripts/local.sh migrate              # применить миграции Alembic
+./scripts/local.sh doctor               # проверить токен, БД, миграции, Telegram API
+./scripts/local.sh web                  # FastAPI/uvicorn (webhook-режим, нужен публичный HTTPS)
+./scripts/local.sh test                 # ruff + unit-тесты
+./scripts/local.sh test --integration   # + интеграционные тесты (очищают локальную БД)
+./scripts/local.sh help                 # справка по всем командам
 ```
 
-### Локальный запуск без публичного URL (long polling)
-
-Если нет туннеля до `localhost` (ngrok/cloudflared), бота можно запустить через
-`getUpdates` — без webhook и HTTPS:
+Проверки вручную:
 
 ```bash
-docker compose up -d db
-DATABASE_URL=postgresql+asyncpg://samsa:samsa@localhost:5432/samsa \
-DATABASE_DIRECT_URL=postgresql+asyncpg://samsa:samsa@localhost:5432/samsa \
-ENVIRONMENT=development .venv/bin/alembic upgrade head   # один раз
-.venv/bin/python scripts/run_polling.py
+.venv/bin/ruff check app tests scripts alembic
+.venv/bin/pytest
+.venv/bin/python scripts/sync_translations.py --check
 ```
 
-Скрипт использует те же обработчики, БД, outbox и локали, что и webhook-режим,
-но сам забирает обновления. На старте он снимает установленный webhook (иначе
-Telegram не отдаст обновления через `getUpdates`). Для production этот режим не
-используется — там работает webhook на Render.
+Локали (`app/i18n/locales/*.json`) генерируются из таблиц перевода в
+`docs/11-content-and-translations.md`:
+
+```bash
+.venv/bin/python scripts/sync_translations.py           # перезаписать JSON
+.venv/bin/python scripts/sync_translations.py --check   # проверить актуальность
+```
 
 ## Заглушки вместо доступов
 

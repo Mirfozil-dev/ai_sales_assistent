@@ -23,5 +23,6 @@ dist/
 .DS_Store
 
 # Локальные логи и дампы
+.run/
 *.log
 backups/
