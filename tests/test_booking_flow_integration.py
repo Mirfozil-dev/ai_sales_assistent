@@ -21,7 +21,10 @@ from sqlalchemy import select, text
 
 from app.channels.base import OutboundMessage, SentMessage
 from app.channels.telegram.handlers import BotHandler
-from app.channels.telegram.keyboards import main_menu_keyboard
+from app.channels.telegram.keyboards import (
+    main_menu_keyboard,
+    main_reply_keyboard,
+)
 from app.channels.telegram.webhook import WebhookProcessor
 from app.db.models.admins import BusinessSetting
 from app.db.models.calendar import (
@@ -949,11 +952,11 @@ async def test_delivery_nasr_location_review_and_submit(clean_db: Database) -> N
     # Возвращаемся к английскому для дальнейших проверок текста.
     await driver.cb("lang:en")
 
-    # Кнопка «Назад» с шага геолокации убирает reply-клавиатуру и возвращает выбор.
+    # Кнопка «Назад» с шага геолокации возвращает главное reply-меню и выбор.
     replies, answers = await driver.cb("ff:back")
     assert answers[0]["text"] is None
     assert replies[0].text == t.t("en", "common.done")
-    assert replies[0].reply_markup == {"remove_keyboard": True}
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
     assert t.t("en", "fulfillment.title") in replies[1].text
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.CHOOSING_FULFILLMENT
@@ -967,7 +970,7 @@ async def test_delivery_nasr_location_review_and_submit(clean_db: Database) -> N
     replies = await driver.location(30.0131, 31.3547, accuracy=12.5)
     assert len(replies) == 2
     received, review = replies
-    assert received.reply_markup == {"remove_keyboard": True}
+    assert received.reply_markup == main_reply_keyboard(t, "en")
     assert received.text == t.t(
         "en", "location.received", lat="30.013100", lng="31.354700"
     )
@@ -1124,7 +1127,7 @@ async def test_cancel_menu_and_cancel_command_clear_draft(clean_db: Database) ->
     assert order.status is OrderStatus.EXPIRED
     assert (await get_history(clean_db, second_order_id))[-1].reason == "menu_catalog"
 
-    # nav:menu из шага геолокации убирает reply-клавиатуру и отменяет черновик.
+    # flow:cancel из шага геолокации возвращает главное reply-меню и отменяет черновик.
     await driver.cb("menu:order")
     await driver.cb("cat:add:samosa_beef")
     await driver.cb("cart:checkout")
@@ -1133,20 +1136,20 @@ async def test_cancel_menu_and_cancel_command_clear_draft(clean_db: Database) ->
     replies, answers = await driver.cb("flow:cancel")
     assert answers[0]["text"] is None
     assert replies[0].text == t.t("en", "flow.cancelled")
-    assert replies[0].reply_markup == {"remove_keyboard": True}
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
     assert replies[1].text == t.t("en", "menu.title")
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.IDLE
     assert conversation.context == {}
 
-    # /start и /menu во время шага геолокации не оставляют клавиатуру.
+    # /menu во время шага геолокации заменяет клавиатуру локации главным меню.
     await driver.cb("menu:order")
     await driver.cb("cat:add:samosa_beef")
     await driver.cb("cart:checkout")
     await driver.cb(f"cal:pick:{TODAY.isoformat()}")
     await driver.cb("ff:nasr")
     replies = await driver.text("/menu")
-    assert replies[0].reply_markup == {"remove_keyboard": True}
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
     assert replies[1].text == t.t("en", "menu.title")
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.IDLE

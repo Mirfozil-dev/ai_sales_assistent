@@ -22,6 +22,7 @@ from sqlalchemy import select, text, update
 from app.channels.base import OutboundMessage, SentMessage
 from app.channels.telegram.client import TelegramAPIError
 from app.channels.telegram.handlers import BotHandler
+from app.channels.telegram.keyboards import main_reply_keyboard
 from app.channels.telegram.webhook import ConversationBusyError, WebhookProcessor
 from app.db.models.admins import AdminRole, AdminUser
 from app.db.models.catalog import Product, ProductTranslation
@@ -214,6 +215,11 @@ def inline_callbacks(reply_markup: dict[str, Any] | None) -> list[str]:
 def inline_texts(reply_markup: dict[str, Any] | None) -> list[str]:
     assert reply_markup is not None
     return [button["text"] for row in reply_markup["inline_keyboard"] for button in row]
+
+
+def reply_keyboard_texts(reply_markup: dict[str, Any] | None) -> list[str]:
+    assert reply_markup is not None
+    return [button["text"] for row in reply_markup["keyboard"] for button in row]
 
 
 @pytest.fixture
@@ -484,8 +490,19 @@ async def test_start_language_choice_then_callback_shows_menu(clean_db: Database
     assert len(messaging.sent) == 2
     welcome = messaging.sent[1]
     assert welcome.text == t.t("ru", "welcome")
-    assert inline_texts(welcome.reply_markup)[0] == t.t("ru", "menu.order")
-    assert "menu:about" in inline_callbacks(welcome.reply_markup)
+    # Меню после выбора языка — reply-кнопки у поля ввода.
+    assert welcome.reply_markup == main_reply_keyboard(t, "ru")
+    assert reply_keyboard_texts(welcome.reply_markup) == [
+        t.t("ru", key)
+        for key in (
+            "menu.order",
+            "menu.catalog",
+            "menu.orders",
+            "menu.language",
+            "menu.support",
+            "menu.about",
+        )
+    ]
     assert messaging.callback_answers == [
         {"callback_id": "cb-1002", "text": None, "show_alert": False}
     ]
@@ -518,6 +535,7 @@ async def test_start_language_choice_then_callback_shows_menu(clean_db: Database
     await send(processor, message_update(1003, text="/menu", chat_id=5001, message_id=11))
     assert len(messaging.sent) == 3
     assert messaging.sent[2].text == t.t("ru", "welcome")
+    assert messaging.sent[2].reply_markup == main_reply_keyboard(t, "ru")
     async with clean_db.session_factory() as session:
         conversation = (
             await session.execute(
@@ -526,6 +544,90 @@ async def test_start_language_choice_then_callback_shows_menu(clean_db: Database
         ).scalar_one()
         assert conversation.flow_state is FlowState.IDLE
         assert conversation.version == 1
+
+    # Reply-кнопка «Заказать» работает как обычная кнопка меню.
+    await send(
+        processor,
+        message_update(
+            1004,
+            text=t.t("ru", "menu.order"),
+            chat_id=5001,
+            message_id=12,
+        ),
+    )
+    assert len(messaging.sent) == 4
+    assert messaging.sent[3].text.startswith(t.t("ru", "catalog.title"))
+    async with clean_db.session_factory() as session:
+        conversation = (
+            await session.execute(
+                select(Conversation).where(Conversation.external_chat_id == 5001)
+            )
+        ).scalar_one()
+        assert conversation.flow_state is FlowState.BROWSING
+
+
+async def test_reply_menu_buttons_dispatch_all_sections(clean_db: Database) -> None:
+    messaging = FakeMessaging()
+    processor = build_processor(clean_db, messaging)
+    t = get_translator()
+    chat_id = 5501
+    await send(processor, message_update(5001, text="/start", chat_id=chat_id, message_id=10))
+    await send(
+        processor,
+        callback_update(5002, callback_id="cb-5002", data="lang:ru", chat_id=chat_id),
+    )
+
+    # «Заказать» и «Меню» открывают каталог.
+    message_id = 10
+    for update_id, key in ((5003, "menu.order"), (5004, "menu.catalog")):
+        message_id += 1
+        await send(
+            processor,
+            message_update(
+                update_id,
+                text=t.t("ru", key),
+                chat_id=chat_id,
+                message_id=message_id,
+            ),
+        )
+        assert messaging.sent[-1].text.startswith(t.t("ru", "catalog.title"))
+
+    # «Язык» открывает выбор языка, не вызывая AI и не сбрасывая каталог в idle.
+    message_id += 1
+    await send(
+        processor,
+        message_update(
+            5005,
+            text=t.t("ru", "menu.language"),
+            chat_id=chat_id,
+            message_id=message_id,
+        ),
+    )
+    assert messaging.sent[-1].text == t.t("ru", "language.choose")
+    assert inline_callbacks(messaging.sent[-1].reply_markup) == [
+        "lang:uz",
+        "lang:ru",
+        "lang:en",
+        "lang:ar",
+    ]
+
+    # Заглушки разделов отвечают тем же текстом, что и inline-меню.
+    for update_id, key in (
+        (5006, "menu.orders"),
+        (5007, "menu.support"),
+        (5008, "menu.about"),
+    ):
+        message_id += 1
+        await send(
+            processor,
+            message_update(
+                update_id,
+                text=t.t("ru", key),
+                chat_id=chat_id,
+                message_id=message_id,
+            ),
+        )
+        assert messaging.sent[-1].text == t.t("ru", "error.section_unavailable")
 
 
 async def test_duplicate_update_and_duplicate_callback_are_ignored(clean_db: Database) -> None:
@@ -651,7 +753,8 @@ async def test_language_command_change_callback_and_unknown_callbacks(
     )
     assert len(messaging.sent) == 4
     assert messaging.sent[3].text == t.t("ar", "language.changed")
-    assert inline_texts(messaging.sent[3].reply_markup)[0] == t.t("ar", "menu.order")
+    assert messaging.sent[3].reply_markup == main_reply_keyboard(t, "ar")
+    assert reply_keyboard_texts(messaging.sent[3].reply_markup)[0] == t.t("ar", "menu.order")
     async with clean_db.session_factory() as session:
         customer = (
             await session.execute(select(Customer).where(Customer.telegram_user_id == chat_id))

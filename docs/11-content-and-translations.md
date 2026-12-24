@@ -21,7 +21,7 @@
 | `language.ar` | العربية | العربية | العربية | العربية |
 | `welcome` | Assalomu alaykum! Buyurtmani tugmalar orqali rasmiylashtirishingiz mumkin. Tilni istalgan vaqtda o‘zgartirish mumkin. | Здравствуйте! Заказ можно оформить кнопками ниже. Язык можно сменить в любой момент. | Hello! You can place an order using the buttons below. You can change the language at any time. | مرحبًا! يمكنك تقديم الطلب باستخدام الأزرار أدناه. يمكنك تغيير اللغة في أي وقت. |
 | `language.changed` | Til o‘zgartirildi. | Язык изменён. | Language changed. | تم تغيير اللغة. |
-| `welcome.ai_hint` | Tugmani bosishingiz yoki xabar yozishingiz mumkin — erkin matnga AI javob beradi. | Можно нажать кнопку или написать сообщение — на свободный текст ответит AI. | You can tap a button or write a message — AI will answer free-text messages. | يمكنك الضغط على زر أو كتابة رسالة — سيجيب الذكاء الاصطناعي على الرسائل النصية. |
+| `welcome.ai_hint` | Tugmani bosishingiz yoki xabar yozishingiz mumkin — erkin matnga AI javob beradi. Batafsil — /privacy. | Можно нажать кнопку или написать сообщение — на свободный текст ответит AI. Подробнее — /privacy. | You can tap a button or write a message — AI will answer free-text messages. Details — /privacy. | يمكنك الضغط على زر أو كتابة رسالة — سيجيب الذكاء الاصطناعي على الرسائل النصية. التفاصيل — /privacy. |
 
 ## 2. Главное меню и общие кнопки
 

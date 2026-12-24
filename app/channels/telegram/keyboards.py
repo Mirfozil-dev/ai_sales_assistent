@@ -78,6 +78,27 @@ def main_menu_keyboard(
     return {"inline_keyboard": rows}
 
 
+def main_reply_keyboard(translator: Translator, locale: str) -> dict[str, Any]:
+    """Постоянная reply-клавиатура главного меню у поля ввода текста.
+
+    Кнопки отправляют обычный текст-метку; обработчик распознаёт метки текущей
+    локали и выполняет то же действие, что и inline-меню, до вызова AI.
+    """
+    rows = (
+        ("menu.order", "menu.catalog"),
+        ("menu.orders", "menu.language"),
+        ("menu.support", "menu.about"),
+    )
+    return {
+        "keyboard": [
+            [{"text": translator.t(locale, key)} for key in row]
+            for row in rows
+        ],
+        "resize_keyboard": True,
+        "is_persistent": True,
+    }
+
+
 def ai_consent_inline_keyboard(translator: Translator, locale: str) -> dict[str, Any]:
     """Согласие на AI: «Продолжить с AI» / «Только кнопки»."""
     return {

@@ -6,6 +6,7 @@ from app.channels.telegram.keyboards import (
     LANGUAGE_BUTTON_ORDER,
     language_inline_keyboard,
     main_menu_keyboard,
+    main_reply_keyboard,
 )
 from app.channels.telegram.webhook import event_dedup_key
 from app.i18n.translator import get_translator
@@ -84,6 +85,25 @@ def test_main_menu_keyboard_callbacks_and_labels() -> None:
         assert buttons[5]["text"] == t.t(locale, "menu.about")
         for button in buttons:
             assert len(button["callback_data"].encode("utf-8")) <= 64
+
+
+def test_main_reply_keyboard_rows_and_labels() -> None:
+    t = get_translator()
+    for locale in ("uz", "ru", "en", "ar"):
+        keyboard = main_reply_keyboard(t, locale)
+        assert keyboard["resize_keyboard"] is True
+        assert keyboard["is_persistent"] is True
+        rows = [[button["text"] for button in row] for row in keyboard["keyboard"]]
+        assert rows == [
+            [t.t(locale, "menu.order"), t.t(locale, "menu.catalog")],
+            [t.t(locale, "menu.orders"), t.t(locale, "menu.language")],
+            [t.t(locale, "menu.support"), t.t(locale, "menu.about")],
+        ]
+        assert all(
+            set(button) == {"text"}
+            for row in keyboard["keyboard"]
+            for button in row
+        )
 
 
 def _calendar_states() -> dict:

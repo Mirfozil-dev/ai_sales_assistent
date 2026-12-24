@@ -23,7 +23,6 @@ from app.ai.redaction import contains_sensitive_data
 from app.channels.base import EventType, InboundEvent
 from app.channels.telegram.keyboards import (
     ai_add_options_inline_keyboard,
-    ai_consent_inline_keyboard,
     calendar_inline_keyboard,
     cart_inline_keyboard,
     catalog_inline_keyboard,
@@ -32,9 +31,9 @@ from app.channels.telegram.keyboards import (
     location_actions_inline_keyboard,
     location_request_keyboard,
     main_menu_keyboard,
+    main_reply_keyboard,
     privacy_inline_keyboard,
     product_inline_keyboard,
-    remove_keyboard,
     review_inline_keyboard,
 )
 from app.db.models.customers import LanguageSource
@@ -96,6 +95,15 @@ MENU_SECTION_CALLBACKS = frozenset(
     {"menu:order", "menu:catalog", "menu:orders", "menu:support", "menu:about"}
 )
 CATALOG_ALLOWED_STATES = frozenset({FlowState.IDLE, FlowState.BROWSING, FlowState.CART})
+# Метки reply-клавиатуры → действие главного меню (до вызова AI).
+REPLY_MENU_ITEMS: tuple[tuple[str, str], ...] = (
+    ("menu.order", "order"),
+    ("menu.catalog", "catalog"),
+    ("menu.orders", "orders"),
+    ("menu.language", "language"),
+    ("menu.support", "support"),
+    ("menu.about", "about"),
+)
 
 CART_KEY = "cart_items"
 DRAFT_KEY = "draft_order_id"
@@ -320,11 +328,18 @@ class BotHandler:
         if command is not None:
             return await self._handle_command(session, command, contact, locale)
 
+        reply_action = self._reply_menu_action(locale, event.text)
+        if reply_action is not None:
+            return await self._handle_reply_menu_action(
+                session, reply_action, contact, locale
+            )
+
         if contact.flow_state is FlowState.ENTERING_LOCATION:
             # Текст на шаге геолокации не принимается — повторяем подсказку.
             return self._repeat_location(locale)
 
-        # Свободный текст в обычном состоянии: AI только после согласия.
+        # Свободный текст в обычном состоянии: AI после согласия (оно
+        # оформляется автоматически при выборе языка или первом сообщении).
         if contact.flow_state in AI_FREE_TEXT_STATES:
             return await self._handle_free_text(session, event, contact, locale)
         return HandlerOutcome(
@@ -346,16 +361,14 @@ class BotHandler:
                 state=FlowState.IDLE,
                 reason="start_command",
             )
+            replies = [
+                Reply(self._welcome_text(locale, contact), self._reply_menu(locale))
+            ]
             if contact.flow_state is FlowState.ENTERING_LOCATION:
-                return HandlerOutcome(
-                    replies=[
-                        Reply(self._welcome_text(locale), remove_keyboard()),
-                        Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
-                    ]
+                replies.append(
+                    Reply(self._t.t(locale, "menu.title"), self._menu(locale))
                 )
-            return HandlerOutcome(
-                replies=[Reply(self._welcome_text(locale), self._menu(locale))]
-            )
+            return HandlerOutcome(replies=replies)
         if command == "menu":
             await self._reset_flow(
                 session,
@@ -364,16 +377,14 @@ class BotHandler:
                 state=FlowState.IDLE,
                 reason="menu_command",
             )
+            replies = [
+                Reply(self._welcome_text(locale, contact), self._reply_menu(locale))
+            ]
             if contact.flow_state is FlowState.ENTERING_LOCATION:
-                return HandlerOutcome(
-                    replies=[
-                        Reply(self._welcome_text(locale), remove_keyboard()),
-                        Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
-                    ]
+                replies.append(
+                    Reply(self._t.t(locale, "menu.title"), self._menu(locale))
                 )
-            return HandlerOutcome(
-                replies=[Reply(self._welcome_text(locale), self._menu(locale))]
-            )
+            return HandlerOutcome(replies=replies)
         if command == "order":
             return await self._continue_order(session, contact, locale)
         if command == "cancel":
@@ -427,7 +438,7 @@ class BotHandler:
         if contact.flow_state is FlowState.ENTERING_LOCATION:
             return HandlerOutcome(
                 replies=[
-                    Reply(self._t.t(locale, "flow.cancelled"), remove_keyboard()),
+                    Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale)),
                     Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
                 ]
             )
@@ -562,7 +573,7 @@ class BotHandler:
         )
         review = await self._review_reply(session, locale, order, settings)
         return HandlerOutcome(
-            replies=[Reply(received, remove_keyboard()), review]
+            replies=[Reply(received, self._reply_menu(locale)), review]
         )
 
     async def _location_lost(
@@ -580,7 +591,7 @@ class BotHandler:
         await self._save(session, contact, state=target, context=context)
         return HandlerOutcome(
             replies=[
-                Reply(self._t.t(locale, "final.expired"), remove_keyboard()),
+                Reply(self._t.t(locale, "final.expired"), self._reply_menu(locale)),
                 Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
             ]
         )
@@ -815,7 +826,7 @@ class BotHandler:
         )
         if contact.flow_state is FlowState.ENTERING_LOCATION:
             replies = [
-                Reply(self._t.t(locale, "flow.cancelled"), remove_keyboard()),
+                Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale)),
                 Reply(self._t.t(locale, "menu.title"), self._menu(locale)),
             ]
         else:
@@ -825,18 +836,94 @@ class BotHandler:
         return HandlerOutcome(callback_answer=CallbackAnswer(), replies=replies)
 
     def _maybe_done(self, locale: str, contact: ContactContext) -> list[Reply]:
-        """Убрать reply-клавиатуру геолокации, если она могла остаться на экране."""
+        """Вернуть главную reply-клавиатуру, если на экране была клавиатура локации."""
         if contact.flow_state is FlowState.ENTERING_LOCATION:
-            return [Reply(self._t.t(locale, "common.done"), remove_keyboard())]
+            return [Reply(self._t.t(locale, "common.done"), self._reply_menu(locale))]
         return []
+
+    def _reply_menu(self, locale: str) -> dict[str, Any]:
+        return main_reply_keyboard(self._t, locale)
+
+    def _reply_menu_action(self, locale: str, text: str | None) -> str | None:
+        """Распознать нажатие reply-кнопки главного меню (по метке локали)."""
+        if not text:
+            return None
+        cleaned = text.strip()
+        if not cleaned:
+            return None
+        folded = cleaned.casefold()
+        for key, action in REPLY_MENU_ITEMS:
+            label = self._t.t(locale, key)
+            if cleaned == label or folded == label.casefold():
+                return action
+        return None
+
+    async def _handle_reply_menu_action(
+        self,
+        session: AsyncSession,
+        action: str,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        if action == "order":
+            return await self._continue_order(session, contact, locale)
+        if action == "catalog":
+            await self._reset_flow(
+                session,
+                contact,
+                clear_cart=False,
+                state=FlowState.BROWSING,
+                reason="menu_catalog",
+            )
+            try:
+                reply = await self._catalog_reply(session, locale)
+            except OrderFlowError as exc:  # pragma: no cover - каталог не зависит от корзины
+                return HandlerOutcome(
+                    replies=[
+                        Reply(self._flow_error_text(locale, exc.code), self._menu(locale))
+                    ]
+                )
+            replies = self._maybe_done(locale, contact)
+            replies.append(reply)
+            return HandlerOutcome(replies=replies)
+        if action == "language":
+            return HandlerOutcome(
+                replies=[
+                    Reply(
+                        self._t.t(locale, "language.choose"),
+                        language_inline_keyboard(self._t, locale),
+                    )
+                ]
+            )
+        # «Мои заказы», «Помощь», «О нас» — заглушки, как и в inline-меню.
+        await self._reset_flow(
+            session,
+            contact,
+            clear_cart=False,
+            state=FlowState.IDLE,
+            reason="menu_section",
+        )
+        replies = self._maybe_done(locale, contact)
+        replies.append(
+            Reply(self._t.t(locale, "error.section_unavailable"), self._menu(locale))
+        )
+        return HandlerOutcome(replies=replies)
 
     # ---------- AI: согласие, свободный текст, /privacy ----------
 
-    def _welcome_text(self, locale: str) -> str:
+    def _ai_hint_allowed(self, contact: ContactContext | None = None) -> bool:
+        """Показывать ли подсказку про AI: он включён и клиент его не отключал."""
+        cfg = self._ai_config
+        if cfg is None or not cfg.available:
+            return False
+        if contact is None:
+            return True
+        return (contact.context or {}).get(AI_DECLINED_KEY) != cfg.version_token
+
+    def _welcome_text(self, locale: str, contact: ContactContext) -> str:
         """Приветствие; при подключённом AI подсказываем про свободный текст."""
         base = self._t.t(locale, "welcome")
-        cfg = self._ai_config
-        if cfg is not None and cfg.available:
+        if self._ai_hint_allowed(contact):
             return f"{base}\n\n{self._t.t(locale, 'welcome.ai_hint')}"
         return base
 
@@ -871,10 +958,16 @@ class BotHandler:
             )
         context = self._copy_context(contact)
         if context.get(AI_DECLINED_KEY) == cfg.version_token:
+            # Клиент отказался от AI или отозвал согласие в /privacy.
             return HandlerOutcome(
                 replies=[
                     Reply(self._t.t(locale, "ai.buttons_mode"), self._menu(locale))
                 ]
+            )
+        if contains_sensitive_data(event.text):
+            # PII/адрес не отправляем в AI и согласие на такое сообщение не пишем.
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "ai.pii_blocked"), self._menu(locale))]
             )
         consent = await ConsentRepository(session).get_active(
             contact.customer_id,
@@ -882,26 +975,16 @@ class BotHandler:
             provider_chain_version=cfg.provider_chain_version,
         )
         if consent is None:
-            # Помечаем, для какой версии политики/цепочки показан запрос:
-            # кнопки от старого запроса после смены версии считаются устаревшими.
-            context[AI_PROMPT_KEY] = cfg.version_token
-            await self._save(
-                session, contact, state=contact.flow_state, context=context
-            )
-            text = (
-                f"{self._t.t(locale, 'ai.consent.title')}\n\n"
-                + self._t.t(
-                    locale,
-                    "ai.consent.text",
-                    active_providers=self._localized_providers(locale),
-                )
-            )
-            return HandlerOutcome(
-                replies=[Reply(text, ai_consent_inline_keyboard(self._t, locale))]
-            )
-        if contains_sensitive_data(event.text):
-            return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "ai.pii_blocked"), self._menu(locale))]
+            # Согласие оформляется автоматически при выборе языка или при первом
+            # свободном тексте (уведомление — в приветствии и в /privacy); ответ AI
+            # приходит сразу, без отдельного шага подтверждения.
+            consent = await ConsentRepository(session).grant(
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                policy_version=cfg.policy_version,
+                provider_chain_version=cfg.provider_chain_version,
+                source="first_free_text",
+                now=self._now(),
             )
         assert event.text is not None  # noqa: S101 - проверено в _handle_message
         return HandlerOutcome(
@@ -1132,7 +1215,9 @@ class BotHandler:
             await ConsentRepository(session).revoke_all(
                 contact.customer_id, now=self._now()
             )
-            context.pop(AI_DECLINED_KEY, None)
+            if cfg is not None:
+                # Явный отзыв: свободный текст не должен молча включать AI снова.
+                context[AI_DECLINED_KEY] = cfg.version_token
             await self._save(session, contact, state=contact.flow_state, context=context)
             return HandlerOutcome(
                 callback_answer=CallbackAnswer(),
@@ -2136,12 +2221,24 @@ class BotHandler:
                 state=FlowState.IDLE,
                 reason="language_selected",
             )
+            cfg = self._ai_config
+            if cfg is not None and cfg.available:
+                # Согласие на обработку свободного текста AI оформляется сразу
+                # при выборе языка: первый же вопрос получает ответ AI.
+                await ConsentRepository(session).grant(
+                    customer_id=contact.customer_id,
+                    conversation_id=contact.conversation_id,
+                    policy_version=cfg.policy_version,
+                    provider_chain_version=cfg.provider_chain_version,
+                    source="language_selected",
+                    now=self._now(),
+                )
             return HandlerOutcome(
                 callback_answer=CallbackAnswer(),
                 replies=[
                     Reply(
-                        self._welcome_text(code),
-                        main_menu_keyboard(self._t, code, include_about=True),
+                        self._welcome_text(code, contact),
+                        self._reply_menu(code),
                     )
                 ],
             )
@@ -2162,13 +2259,12 @@ class BotHandler:
             ]
         else:
             changed_text = self._t.t(code, "language.changed")
-            cfg = self._ai_config
-            if cfg is not None and cfg.available:
+            if self._ai_hint_allowed(contact):
                 changed_text = f"{changed_text}\n\n{self._t.t(code, 'welcome.ai_hint')}"
             replies = [
                 Reply(
                     changed_text,
-                    main_menu_keyboard(self._t, code, include_about=True),
+                    self._reply_menu(code),
                 )
             ]
         return HandlerOutcome(

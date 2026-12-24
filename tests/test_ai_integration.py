@@ -30,7 +30,10 @@ from app.ai.guard import AiUsageGuard
 from app.ai.policy import AiHandlerConfig
 from app.channels.base import OutboundMessage, SentMessage
 from app.channels.telegram.handlers import BotHandler
-from app.channels.telegram.keyboards import main_menu_keyboard
+from app.channels.telegram.keyboards import (
+    main_menu_keyboard,
+    main_reply_keyboard,
+)
 from app.channels.telegram.webhook import WebhookProcessor
 from app.config import Settings
 from app.db.models.ai import AiInteraction, AiRuntimeState, AiUsageDaily
@@ -438,13 +441,6 @@ async def seed_knowledge(
         return entry.id
 
 
-async def grant_consent_via_prompt(driver: Driver, t: Any, locale: str = "en") -> None:
-    replies = await driver.text("hello")
-    assert replies[0].text.startswith(t.t(locale, "ai.consent.title"))
-    _, answers = await driver.cb("ai:consent:accept")
-    assert answers[0]["text"] is None
-
-
 @pytest.fixture
 async def db() -> AsyncIterator[Database]:
     url = os.getenv("TEST_DATABASE_URL")
@@ -474,7 +470,7 @@ async def clean_db(db: Database) -> AsyncIterator[Database]:
 # ---------- Согласие и /privacy ----------
 
 
-async def test_free_text_without_consent_prompts_and_ai_runs_only_after_consent(
+async def test_language_selection_grants_consent_and_free_text_answers_immediately(
     clean_db: Database,
 ) -> None:
     t = get_translator()
@@ -488,38 +484,25 @@ async def test_free_text_without_consent_prompts_and_ai_runs_only_after_consent(
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("en")
 
-    replies = await driver.text("hello")
-    assert len(replies) == 1
-    assert replies[0].text == (
-        t.t("en", "ai.consent.title")
-        + "\n\n"
-        + t.t("en", "ai.consent.text", active_providers="Google Gemini")
-    )
-    assert callbacks(replies[0].reply_markup) == [
-        "ai:consent:accept",
-        "ai:consent:decline",
-    ]
-    assert provider.extract_calls == []
-    async with clean_db.session_factory() as session:
-        assert list((await session.execute(select(CustomerConsent))).scalars()) == []
-        assert list((await session.execute(select(AiInteraction))).scalars()) == []
-        assert list((await session.execute(select(AiUsageDaily))).scalars()) == []
-
-    replies, answers = await driver.cb("ai:consent:accept")
-    assert answers[0]["text"] is None
-    assert replies[0].text == t.t("en", "ai.consent.needs_resend")
+    # Согласие на AI фиксируется при выборе языка вместе с подсказкой в приветствии.
     async with clean_db.session_factory() as session:
         consent = (await session.execute(select(CustomerConsent))).scalar_one()
         assert consent.revoked_at is None
         assert consent.policy_version == "v1"
         assert consent.provider_chain_version == "v1"
-        assert consent.source == "consent_prompt"
+        assert consent.source == "language_selected"
         consent_id = consent.id
+        assert list((await session.execute(select(AiInteraction))).scalars()) == []
+        assert list((await session.execute(select(AiUsageDaily))).scalars()) == []
 
-    replies = await driver.text("hello again")
+    # Первый же свободный текст получает ответ AI, без экрана подтверждения.
+    replies = await driver.text("hello")
+    assert len(replies) == 1
+    assert not replies[0].text.startswith(t.t("en", "ai.consent.title"))
+    assert replies[0].text.startswith(t.t("en", "catalog.title"))
     assert len(provider.extract_calls) == 1
     call = provider.extract_calls[0]
-    assert call["text"] == "hello again"
+    assert call["text"] == "hello"
     assert call["locale"] == "en"
     assert set(call["allowed_intents"]) == {"catalog", "cart_add", "faq", "order", "other"}
     assert {item["sku"] for item in call["catalog"]} == {
@@ -534,7 +517,6 @@ async def test_free_text_without_consent_prompts_and_ai_runs_only_after_consent(
     assert "price" not in payload_text.lower()
     assert "110" not in payload_text and "EGP" not in payload_text
     assert "tester" not in payload_text and "Test" not in payload_text
-    assert replies[0].text.startswith(t.t("en", "catalog.title"))
 
     async with clean_db.session_factory() as session:
         interaction = (await session.execute(select(AiInteraction))).scalar_one()
@@ -567,7 +549,7 @@ async def test_consent_callback_before_language_is_stale(clean_db: Database) -> 
     assert provider.extract_calls == []
 
 
-async def test_consent_decline_buttons_mode_and_privacy_toggle(
+async def test_privacy_revoke_buttons_mode_and_privacy_accept(
     clean_db: Database,
 ) -> None:
     t = get_translator()
@@ -580,17 +562,11 @@ async def test_consent_decline_buttons_mode_and_privacy_toggle(
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("en")
 
-    await driver.text("hello")
+    # Старые кнопки запроса согласия больше не показываются и считаются устаревшими.
     replies, answers = await driver.cb("ai:consent:decline")
-    assert answers[0]["text"] is None
-    assert replies[0].text == t.t("en", "ai.consent.declined")
-    async with clean_db.session_factory() as session:
-        assert list((await session.execute(select(CustomerConsent))).scalars()) == []
-
-    # Отказ не сохраняется как согласие; повторно уведомление не навязывается.
-    replies = await driver.text("hello again")
-    assert replies[0].text == t.t("en", "ai.buttons_mode")
-    assert provider.extract_calls == []
+    assert replies == []
+    assert answers[0]["text"] == t.t("en", "error.stale_button")
+    assert answers[0]["show_alert"] is True
 
     replies = await driver.text("/privacy")
     assert replies[0].text == (
@@ -603,21 +579,41 @@ async def test_consent_decline_buttons_mode_and_privacy_toggle(
             retention_days="30",
         )
     )
+    assert callbacks(replies[0].reply_markup) == ["privacy:ai:revoke", "nav:menu"]
+
+    replies, answers = await driver.cb("privacy:ai:revoke")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "ai.consent.revoked")
+    async with clean_db.session_factory() as session:
+        consent = (await session.execute(select(CustomerConsent))).scalar_one()
+        assert consent.revoked_at == FIXED_NOW
+
+    # Явный отзыв не включает AI молча при следующем свободном тексте.
+    replies = await driver.text("hello again")
+    assert replies[0].text == t.t("en", "ai.buttons_mode")
+    assert provider.extract_calls == []
+
+    # /privacy снова предлагает включить AI.
+    replies = await driver.text("/privacy")
     assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept", "nav:menu"]
 
     replies, answers = await driver.cb("privacy:ai:accept")
     assert answers[0]["text"] is None
     assert replies[0].text == t.t("en", "ai.consent.granted")
     async with clean_db.session_factory() as session:
-        consent = (await session.execute(select(CustomerConsent))).scalar_one()
-        assert consent.revoked_at is None and consent.source == "privacy"
+        active = (
+            await session.execute(
+                select(CustomerConsent).where(CustomerConsent.revoked_at.is_(None))
+            )
+        ).scalar_one()
+        assert active.source == "privacy"
 
     replies = await driver.text("hello after consent")
     assert len(provider.extract_calls) == 1
     assert replies[0].text == t.t("en", "ai.not_understood")
 
 
-async def test_consent_prompt_reappears_on_chain_or_policy_version_change(
+async def test_consent_is_regranted_on_chain_or_policy_version_change(
     clean_db: Database,
 ) -> None:
     t = get_translator()
@@ -629,10 +625,9 @@ async def test_consent_prompt_reappears_on_chain_or_policy_version_change(
     processor_v1 = build_ai_processor(clean_db, messaging, [provider])
     driver = Driver(processor_v1, messaging, chat_id, start_update_id=10_000)
     await driver.onboard("en")
-    replies = await driver.text("hello")
-    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
 
-    # Новая версия цепочки: кнопка согласия от старого запроса уже устарела.
+    # Новая версия цепочки: старое согласие не подходит, но экран подтверждения
+    # не показывается — согласие новой версии оформляется с первым свободным текстом.
     processor_v2 = build_ai_processor(
         clean_db,
         messaging,
@@ -644,25 +639,22 @@ async def test_consent_prompt_reappears_on_chain_or_policy_version_change(
     replies, answers = await driver_v2.cb("ai:consent:accept")
     assert replies == []
     assert answers[0]["text"] == t.t("en", "error.stale_button")
-    async with clean_db.session_factory() as session:
-        assert list((await session.execute(select(CustomerConsent))).scalars()) == []
-    await driver.cb("ai:consent:decline")
-
-    # Согласие (и отказ) на новой версии цепочки запрашиваются заново.
     replies = await driver_v2.text("hello v2")
-    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
-    assert provider.extract_calls == []
-    await driver_v2.cb("ai:consent:accept")
-    replies = await driver_v2.text("after accept v2")
+    assert not replies[0].text.startswith(t.t("en", "ai.consent.title"))
+    assert replies[0].text == t.t("en", "ai.not_understood")
     assert len(provider.extract_calls) == 1
     async with clean_db.session_factory() as session:
         rows = list((await session.execute(select(CustomerConsent))).scalars())
-        assert [(row.policy_version, row.provider_chain_version) for row in rows] == [
-            ("v1", "v2")
-        ]
+        assert {
+            (row.policy_version, row.provider_chain_version, row.source)
+            for row in rows
+        } == {
+            ("v1", "v1", "language_selected"),
+            ("v1", "v2", "first_free_text"),
+        }
         assert all(row.revoked_at is None for row in rows)
 
-    # Новая версия политики: снова требуется согласие.
+    # Новая версия политики: согласие снова оформляется автоматически.
     processor_p2 = build_ai_processor(
         clean_db,
         messaging,
@@ -674,17 +666,30 @@ async def test_consent_prompt_reappears_on_chain_or_policy_version_change(
     driver_p2 = Driver(processor_p2, messaging, chat_id, start_update_id=12_000)
     driver_p2.message_id = 900
     replies = await driver_p2.text("hello policy v2")
-    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
-    assert len(provider.extract_calls) == 1
-    await driver_p2.cb("ai:consent:accept")
-    replies = await driver_p2.text("after accept policy v2")
+    assert replies[0].text == t.t("en", "ai.not_understood")
     assert len(provider.extract_calls) == 2
     async with clean_db.session_factory() as session:
-        rows = list((await session.execute(select(CustomerConsent))).scalars())
-        assert {(row.policy_version, row.provider_chain_version) for row in rows} == {
-            ("v1", "v2"),
-            ("v2", "v2"),
+        rows = list(
+            (
+                await session.execute(
+                    select(CustomerConsent).where(CustomerConsent.revoked_at.is_(None))
+                )
+            ).scalars()
+        )
+        assert {
+            (row.policy_version, row.provider_chain_version, row.source)
+            for row in rows
+        } == {
+            ("v1", "v1", "language_selected"),
+            ("v1", "v2", "first_free_text"),
+            ("v2", "v2", "first_free_text"),
         }
+        interactions = list((await session.execute(select(AiInteraction))).scalars())
+        assert len(interactions) == 2
+        current_consent = next(
+            row for row in rows if (row.policy_version, row.provider_chain_version) == ("v2", "v2")
+        )
+        assert current_consent.id in {row.consent_id for row in interactions}
 
 
 async def test_consent_revoke_via_privacy(clean_db: Database) -> None:
@@ -697,7 +702,6 @@ async def test_consent_revoke_via_privacy(clean_db: Database) -> None:
     chat_id = 8005
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("en")
-    await grant_consent_via_prompt(driver, t)
 
     replies = await driver.text("/privacy")
     assert "Google Gemini" in replies[0].text
@@ -710,19 +714,22 @@ async def test_consent_revoke_via_privacy(clean_db: Database) -> None:
         consent = (await session.execute(select(CustomerConsent))).scalar_one()
         assert consent.revoked_at == FIXED_NOW
 
-    # После отзыва AI не вызывается: снова показывается запрос согласия.
+    # После отзыва AI не вызывается: показываем режим кнопок, не запрос согласия.
     replies = await driver.text("hello again")
-    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
-    assert callbacks(replies[0].reply_markup) == [
-        "ai:consent:accept",
-        "ai:consent:decline",
-    ]
-    # Старая кнопка «Отозвать» уже не активна (нет согласия), а /privacy снова предлагает включить.
+    assert replies[0].text == t.t("en", "ai.buttons_mode")
+    assert provider.extract_calls == []
+    # Старая кнопка «Отозвать» уже не активна, /privacy снова предлагает включить.
     replies = await driver.text("/privacy")
     assert callbacks(replies[0].reply_markup) == ["privacy:ai:accept", "nav:menu"]
 
+    # После отзыва подсказка про AI при смене языка не показывается.
+    replies, answers = await driver.cb("lang:ru")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("ru", "language.changed")
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
 
-async def test_language_selected_message_mentions_ai_and_accepts_button_or_text(
+
+async def test_language_selected_uses_reply_menu_and_free_text_answers_immediately(
     clean_db: Database,
 ) -> None:
     t = get_translator()
@@ -738,40 +745,47 @@ async def test_language_selected_message_mentions_ai_and_accepts_button_or_text(
     await driver.text("/start")
     replies, answers = await driver.cb("lang:en")
     assert answers[0]["text"] is None
-    assert replies[0].text == (
-        t.t("en", "welcome") + "\n\n" + t.t("en", "welcome.ai_hint")
-    )
-    assert callbacks(replies[0].reply_markup) == [
-        "menu:order",
-        "menu:catalog",
-        "menu:orders",
-        "menu:language",
-        "menu:support",
-        "menu:about",
+    expected = t.t("en", "welcome") + "\n\n" + t.t("en", "welcome.ai_hint")
+    assert replies[0].text == expected
+    # Меню — reply-кнопки у поля ввода текста.
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
+    assert [button["text"] for row in replies[0].reply_markup["keyboard"] for button in row] == [
+        t.t("en", key)
+        for key in (
+            "menu.order",
+            "menu.catalog",
+            "menu.orders",
+            "menu.language",
+            "menu.support",
+            "menu.about",
+        )
     ]
 
-    # Кнопка меню работает сразу после выбора языка.
-    replies, answers = await driver.cb("menu:order")
-    assert answers[0]["text"] is None
+    # Кнопка reply-меню работает сразу после выбора языка и не уходит в AI.
+    replies = await driver.text(t.t("en", "menu.order"))
     assert replies[0].text.startswith(t.t("en", "catalog.title"))
-
-    # И свободный текст после выбора языка обрабатывает AI (после согласия).
-    replies = await driver.text("tell me about samosa")
-    assert replies[0].text.startswith(t.t("en", "ai.consent.title"))
     assert provider.extract_calls == []
-    await driver.cb("ai:consent:accept")
+
+    # Свободный текст после выбора языка сразу получает ответ AI (без запроса согласия).
     replies = await driver.text("tell me about samosa")
     assert replies[0].text == t.t("en", "ai.not_understood")
     assert len(provider.extract_calls) == 1
 
-    # Смена языка уже выбравшим клиентом тоже напоминает про кнопки и AI.
+    # Inline-кнопка меню тоже продолжает работать.
+    replies, answers = await driver.cb("menu:order")
+    assert answers[0]["text"] is None
+    assert replies[0].text.startswith(t.t("en", "catalog.title"))
+
+    # Смена языка уже выбравшим клиентом тоже напоминает про кнопки и AI,
+    # а reply-меню переключается на новый язык.
     replies, answers = await driver.cb("lang:ru")
     assert answers[0]["text"] is None
     assert replies[0].text == (
         t.t("ru", "language.changed") + "\n\n" + t.t("ru", "welcome.ai_hint")
     )
-    replies, answers = await driver.cb("lang:ru")  # язык уже тот же — сообщение то же
-    assert answers[0]["text"] is None
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
+    replies = await driver.text(t.t("ru", "menu.order"))
+    assert replies[0].text.startswith(t.t("ru", "catalog.title"))
 
 
 async def test_language_selected_message_without_ai_does_not_mention_ai(
@@ -793,11 +807,13 @@ async def test_language_selected_message_without_ai_does_not_mention_ai(
     assert answers[0]["text"] is None
     assert replies[0].text == t.t("en", "welcome")
     assert "AI" not in replies[0].text
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
 
     replies = await driver.text("hello")
     assert replies[0].text == t.t("en", "error.ai_unavailable")
     replies, answers = await driver.cb("lang:ru")
     assert replies[0].text == t.t("ru", "language.changed")
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
 
 
 # ---------- Redaction и запрет PII ----------
@@ -815,7 +831,6 @@ async def test_sensitive_text_and_location_are_never_sent_to_ai(
     chat_id = 8006
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("en")
-    await grant_consent_via_prompt(driver, t)
     assert provider.extract_calls == []
 
     for sensitive in (
@@ -864,7 +879,6 @@ async def test_ai_cart_add_offers_backend_priced_options_and_waits_for_confirmat
     chat_id = 8007
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("en")
-    await grant_consent_via_prompt(driver, t)
 
     replies = await driver.text("I want 8 beef samosas")
     assert replies[0].text == t.t("en", "ai.add_clarify")
@@ -960,15 +974,6 @@ async def test_ai_faq_returns_db_translation_and_filters_price_entries(
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("ar")
 
-    replies = await driver.text("hello")
-    consent_text = (
-        t.t("ar", "ai.consent.title")
-        + "\n\n"
-        + t.t("ar", "ai.consent.text", active_providers="Google Gemini")
-    )
-    assert replies[0].text == consent_text
-    await driver.cb("ai:consent:accept")
-
     replies = await driver.text("كيف أدفع؟")
     assert len(provider.extract_calls) == 1
     assert provider.extract_calls[0]["locale"] == "ar"
@@ -1015,7 +1020,6 @@ async def test_ai_invalid_product_or_schema_is_rejected_without_fallback(
     )
     driver = Driver(processor, messaging, 8009, start_update_id=20_000)
     await driver.onboard("en")
-    await grant_consent_via_prompt(driver, t)
 
     replies = await driver.text("add ghost")
     assert replies[0].text == t.t("en", "error.ai_unavailable")
@@ -1034,7 +1038,6 @@ async def test_ai_invalid_product_or_schema_is_rejected_without_fallback(
     )
     driver2 = Driver(processor2, messaging, 8010, start_update_id=21_000)
     await driver2.onboard("en")
-    await grant_consent_via_prompt(driver2, t)
 
     replies = await driver2.text("add something")
     assert replies[0].text == t.t("en", "error.ai_unavailable")
@@ -1103,7 +1106,6 @@ async def test_ai_fallback_failure_records_usage_and_buttons_keep_working(
     chat_id = 8011
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("en")
-    await grant_consent_via_prompt(driver, t)
 
     # Gemini упал по таймауту → успех Groq; один вызов каждого провайдера.
     replies = await driver.text("show me the menu")
@@ -1192,7 +1194,6 @@ async def test_ai_daily_limit_degrades_without_breaking_buttons(
     )
     driver = Driver(processor, messaging, 8012)
     await driver.onboard("en")
-    await grant_consent_via_prompt(driver, t)
 
     replies = await driver.text("hello")
     assert replies[0].text == t.t("en", "ai.not_understood")
@@ -1253,7 +1254,6 @@ async def test_ai_is_not_called_in_human_mode(clean_db: Database) -> None:
     chat_id = 8013
     driver = Driver(processor, messaging, chat_id)
     await driver.onboard("en")
-    await grant_consent_via_prompt(driver, t)
     assert provider.extract_calls == []
 
     async with clean_db.session_factory() as session:
