@@ -360,8 +360,8 @@ def calendar_inline_keyboard(
     """Inline-календарь на месяц.
 
     Доступные дни: ``cal:pick:{date}``; занятые: ``cal:full:{date}`` (символ •);
-    недоступные: ``cal:unavail:{date}`` (символ ×). Для ``ar`` колонки дней
-    недели и сетка зеркалируются, ряд навигации разворачивается.
+    недоступные: ``cal:unavail:{date}`` (обычное число без значка). Для ``ar``
+    колонки дней недели и сетка зеркалируются, ряд навигации разворачивается.
     """
     rtl = locale == "ar"
     weeks = month_calendar(year, month)
@@ -385,7 +385,7 @@ def calendar_inline_keyboard(
             elif state is DateState.FULL:
                 row.append({"text": f"{number}•", "callback_data": f"cal:full:{iso}"})
             else:
-                row.append({"text": f"{number}×", "callback_data": f"cal:unavail:{iso}"})
+                row.append({"text": number, "callback_data": f"cal:unavail:{iso}"})
         rows.append(row)
 
     first_of_month = date(year, month, 1)
@@ -766,6 +766,195 @@ def admin_delivery_keyboard(
     return {"inline_keyboard": rows}
 
 
+# ---------- Административная база знаний ----------
+
+ADMIN_KNOWLEDGE_CALLBACK = "adm:knowledge"
+ADMIN_KNOWLEDGE_PREFIX = "adm:kn:"
+
+
+def admin_knowledge_list_keyboard(
+    translator: Translator,
+    locale: str,
+    entries: list[tuple[str, str]],
+    *,
+    menu_callback: str = "adm:menu",
+) -> dict[str, Any]:
+    """Список записей базы знаний: запись → карточка, добавить, меню."""
+    rows: list[list[dict[str, str]]] = [
+        [
+            {
+                "text": label,
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}v:{entry_id}",
+            }
+        ]
+        for label, entry_id in entries
+    ]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.knowledge.add_button"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}new",
+            }
+        ]
+    )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": menu_callback,
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_knowledge_entry_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    entry_id: str,
+    menu_callback: str = "adm:menu",
+) -> dict[str, Any]:
+    """Карточка записи: поля, активность, переводы, удаление, назад."""
+    rows = [
+        [
+            {
+                "text": translator.t(locale, "admin.knowledge.edit_key"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}e:{entry_id}:k",
+            },
+            {
+                "text": translator.t(locale, "admin.knowledge.edit_category"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}e:{entry_id}:c",
+            },
+        ],
+        [
+            {
+                "text": translator.t(locale, "admin.knowledge.edit_sort"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}e:{entry_id}:s",
+            },
+            {
+                "text": translator.t(locale, "admin.knowledge.toggle_active"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}t:{entry_id}",
+            },
+        ],
+        [
+            {
+                "text": translator.t(locale, "admin.knowledge.translations_button"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}tr:{entry_id}",
+            },
+            {
+                "text": translator.t(locale, "admin.knowledge.delete_button"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}del:{entry_id}",
+            },
+        ],
+        [
+            {
+                "text": translator.t(locale, "admin.knowledge.back_to_list"),
+                "callback_data": ADMIN_KNOWLEDGE_CALLBACK,
+            },
+            {
+                "text": translator.t(locale, "admin.menu.title"),
+                "callback_data": menu_callback,
+            },
+        ],
+    ]
+    return {"inline_keyboard": rows}
+
+
+def admin_knowledge_translations_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    entry_id: str,
+    available: list[str],
+) -> dict[str, Any]:
+    """Выбор языка перевода записи (отмечает незаполненные языки)."""
+    buttons: list[dict[str, str]] = []
+    for code in LANGUAGE_BUTTON_ORDER:
+        mark = "✓" if code in available else "—"
+        buttons.append(
+            {
+                "text": f"{LANGUAGE_FLAGS[code]} {translator.t(locale, f'language.{code}')} {mark}",
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}tr:{entry_id}:{code}",
+            }
+        )
+    rows = [buttons[0:2], buttons[2:4]]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.back"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}v:{entry_id}",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_knowledge_locale_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    entry_id: str,
+    locale_code: str,
+    exists: bool,
+) -> dict[str, Any]:
+    """Карточка перевода: редактирование полей или заполнение с нуля."""
+    base = f"{ADMIN_KNOWLEDGE_PREFIX}tr:{entry_id}:{locale_code}"
+    if exists:
+        rows: list[list[dict[str, str]]] = [
+            [
+                {
+                    "text": translator.t(locale, "admin.knowledge.edit_question"),
+                    "callback_data": f"{base}:q",
+                },
+                {
+                    "text": translator.t(locale, "admin.knowledge.edit_answer"),
+                    "callback_data": f"{base}:a",
+                },
+            ]
+        ]
+    else:
+        rows = [
+            [
+                {
+                    "text": translator.t(
+                        locale, "admin.knowledge.fill_translation"
+                    ),
+                    "callback_data": f"{base}:fill",
+                }
+            ]
+        ]
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.back"),
+                "callback_data": f"{ADMIN_KNOWLEDGE_PREFIX}tr:{entry_id}",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def admin_knowledge_delete_keyboard(
+    translator: Translator,
+    locale: str,
+    *,
+    entry_id: str,
+) -> dict[str, Any]:
+    """Подтверждение удаления записи базы знаний и всех её переводов."""
+    return admin_options_keyboard(
+        translator,
+        locale,
+        options=[
+            (
+                translator.t(locale, "admin.knowledge.delete_confirm_button"),
+                f"{ADMIN_KNOWLEDGE_PREFIX}delok:{entry_id}",
+            )
+        ],
+        cancel_callback=f"{ADMIN_KNOWLEDGE_PREFIX}v:{entry_id}",
+    )
+
+
 # ---------- Административные календарь и сок на сегодня ----------
 
 ADMIN_CALENDAR_CALLBACK = "adm:calendar"
@@ -785,7 +974,7 @@ CALENDAR_CODE_BY_PRODUCT: dict[str, str] = {
 CALENDAR_DAY_SYMBOLS: dict[str, str] = {
     "open": "✓",
     "over": "!",
-    "closed": "×",
+    "closed": "",
     "none": "·",
 }
 

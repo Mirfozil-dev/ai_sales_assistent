@@ -427,7 +427,7 @@
 | Ключ | uz | ru | en | ar |
 |---|---|---|---|---|
 | `admin.calendar.month_title` | Kalendar: {month} | Календарь: {month} | Calendar: {month} | التقويم: {month} |
-| `admin.calendar.month_card` | Belgilar: ✓ — ochiq, × — yopiq, ! — to‘lib ketgan, · — ochilmagan | Легенда: ✓ — открыта, × — закрыта, ! — переполнена, · — не открыта | Legend: ✓ — open, × — closed, ! — overbooked, · — not opened | الرموز: ✓ — مفتوح، × — مغلق، ! — ممتلئ، · — غير مفتوح |
+| `admin.calendar.month_card` | Belgilar: ✓ — ochiq, ! — to‘lib ketgan, · — ochilmagan, belgisiz — yopiq | Легенда: ✓ — открыта, ! — переполнена, · — не открыта, без значка — закрыта | Legend: ✓ — open, ! — overbooked, · — not opened, no mark — closed | الرموز: ✓ — مفتوح، ! — ممتلئ، · — غير مفتوح، بدون رمز — مغلق |
 | `admin.calendar.card_title` | Sana: {date} ({tz}) | Дата: {date} ({tz}) | Date: {date} ({tz}) | التاريخ: {date} ({tz}) |
 | `admin.calendar.status` | Holat: {status} | Статус: {status} | Status: {status} | الحالة: {status} |
 | `admin.calendar.status_open` | ochiq | открыта | open | مفتوح |
@@ -486,7 +486,62 @@
 | `admin.juice.confirm` | Tasdiqlash | Подтвердить | Confirm | تأكيد |
 | `admin.juice.saved` | Saqlandi. | Сохранено. | Saved. | تم الحفظ. |
 
-## 12. Что проверить бизнесу перед запуском
+## 12. Администрирование базы знаний
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `admin.knowledge.add_button` | Yozuv qo‘shish | Добавить запись | Add entry | إضافة سجل |
+| `admin.knowledge.list_title` | Bilimlar bazasi | База знаний | Knowledge base | قاعدة المعرفة |
+| `admin.knowledge.list_hint` | Bu yerda faqat tekshirilgan faktlar narx va qiymatlarsiz saqlanadi: narxlar, mavjudlik va sanalarni tizim belgilaydi. | Здесь хранятся только проверенные факты без цен и стоимости: цены, наличие и даты определяет система. | Only verified facts without prices or costs are stored here: prices, availability and dates are determined by the system. | تُحفظ هنا الحقائق الموثوقة فقط بدون أسعار أو تكاليف: الأسعار والتوفر والتواريخ يحددها النظام. |
+| `admin.knowledge.list_empty` | Hozircha yozuvlar yo‘q. Birinchi yozuvni qo‘shing. | Записей пока нет. Добавьте первую запись. | No entries yet. Add the first entry. | لا توجد سجلات بعد. أضف أول سجل. |
+| `admin.knowledge.card_title` | Yozuv: {entry} | Запись: {entry} | Entry: {entry} | السجل: {entry} |
+| `admin.knowledge.category_line` | Kategoriya: {value} | Категория: {value} | Category: {value} | الفئة: {value} |
+| `admin.knowledge.sort_order_line` | Tartib: {value} | Порядок: {value} | Order: {value} | الترتيب: {value} |
+| `admin.knowledge.status_line` | Holat: {value} | Статус: {value} | Status: {value} | الحالة: {value} |
+| `admin.knowledge.status_active` | Faol | Активна | Active | نشط |
+| `admin.knowledge.status_inactive` | O‘chirilgan | Выключена | Disabled | معطّل |
+| `admin.knowledge.translations_line` | Tarjimalar: {value} | Переводы: {value} | Translations: {value} | الترجمات: {value} |
+| `admin.knowledge.translations_complete` | barcha 4 til | все 4 языка | all 4 languages | جميع اللغات الأربع |
+| `admin.knowledge.translations_missing` | yetishmaydi: {locales} | не хватает: {locales} | missing: {locales} | الناقص: {locales} |
+| `admin.knowledge.edit_key` | Kalitni o‘zgartirish | Изменить ключ | Change key | تغيير المفتاح |
+| `admin.knowledge.edit_category` | Kategoriyani o‘zgartirish | Изменить категорию | Change category | تغيير الفئة |
+| `admin.knowledge.edit_sort` | Tartibni o‘zgartirish | Изменить порядок | Change order | تغيير الترتيب |
+| `admin.knowledge.toggle_active` | Faollikni almashtirish | Включить/выключить | Enable/disable | تفعيل/تعطيل |
+| `admin.knowledge.translations_button` | Tarjimalar | Переводы | Translations | الترجمات |
+| `admin.knowledge.delete_button` | O‘chirish | Удалить | Delete | حذف |
+| `admin.knowledge.back_to_list` | Bilimlar bazasiga | К базе знаний | Back to knowledge base | العودة إلى قاعدة المعرفة |
+| `admin.knowledge.delete_confirm` | «{entry}» yozuvi va uning barcha tarjimalari o‘chirilsinmi? Amalni ortga qaytarib bo‘lmaydi. | Удалить запись «{entry}» и все её переводы? Действие необратимо. | Delete entry “{entry}” and all its translations? This action cannot be undone. | حذف السجل «{entry}» وجميع ترجماته؟ لا يمكن التراجع عن هذا الإجراء. |
+| `admin.knowledge.delete_confirm_button` | Ha, o‘chirish | Да, удалить | Yes, delete | نعم، احذف |
+| `admin.knowledge.deleted` | Yozuv o‘chirildi. | Запись удалена. | Entry deleted. | تم حذف السجل. |
+| `admin.knowledge.created` | Yozuv yaratildi. Barcha 4 tilga tarjimalarni to‘ldiring va yozuvni yoqing. | Запись создана. Заполните переводы на все 4 языка и включите запись. | Entry created. Fill in translations for all 4 languages and enable the entry. | تم إنشاء السجل. أكمل الترجمات لجميع اللغات الأربع ثم فعّل السجل. |
+| `admin.knowledge.saved` | Saqlandi. | Сохранено. | Saved. | تم الحفظ. |
+| `admin.knowledge.prompt_new_key` | Yangi yozuv kalitini kiriting (lotin harflari kichik registrda, raqamlar, «_» yoki «-», 64 belgigacha): | Введите ключ новой записи (латиница в нижнем регистре, цифры, «_» или «-», до 64 символов): | Enter the key for the new entry (lowercase Latin letters, digits, “_” or “-”, up to 64 characters): | أدخل مفتاح السجل الجديد (حروف لاتينية صغيرة وأرقام و«_» أو «-» حتى 64 حرفًا): |
+| `admin.knowledge.prompt_new_category` | Yozuv kategoriyasini kiriting (64 belgigacha, masalan general, delivery, ordering): | Введите категорию записи (до 64 символов, например general, delivery, ordering): | Enter the entry category (up to 64 characters, e.g. general, delivery, ordering): | أدخل فئة السجل (حتى 64 حرفًا، مثل general أو delivery أو ordering): |
+| `admin.knowledge.prompt_key` | Yozuvning yangi kalitini kiriting (lotin harflari kichik registrda, raqamlar, «_» yoki «-», 64 belgigacha): | Введите новый ключ записи (латиница в нижнем регистре, цифры, «_» или «-», до 64 символов): | Enter the new entry key (lowercase Latin letters, digits, “_” or “-”, up to 64 characters): | أدخل مفتاح السجل الجديد (حروف لاتينية صغيرة وأرقام و«_» أو «-» حتى 64 حرفًا): |
+| `admin.knowledge.prompt_category` | Yozuvning yangi kategoriyasini kiriting (64 belgigacha): | Введите новую категорию записи (до 64 символов): | Enter the new entry category (up to 64 characters): | أدخل فئة السجل الجديدة (حتى 64 حرفًا): |
+| `admin.knowledge.prompt_sort_order` | Saralash tartibini kiriting (0 dan boshlab butun son): | Введите порядок сортировки (целое число от 0): | Enter the sort order (integer from 0): | أدخل ترتيب الفرز (عدد صحيح من 0): |
+| `admin.knowledge.translations_title` | «{entry}» yozuvi uchun tarjima tilini tanlang: | Выберите язык перевода для записи «{entry}»: | Choose a translation language for entry “{entry}”: | اختر لغة الترجمة للسجل «{entry}»: |
+| `admin.knowledge.translation_locale_title` | «{entry}» ({lang}) tarjimasi: | Перевод «{entry}» ({lang}): | Translation of “{entry}” ({lang}): | ترجمة «{entry}» ({lang}): |
+| `admin.knowledge.translation_missing` | Tarjima to‘ldirilmagan. | Перевод не заполнен. | Translation is not filled in. | الترجمة غير مكتملة. |
+| `admin.knowledge.question_line` | Savol: {value} | Вопрос: {value} | Question: {value} | السؤال: {value} |
+| `admin.knowledge.answer_line` | Javob: {value} | Ответ: {value} | Answer: {value} | الجواب: {value} |
+| `admin.knowledge.field.question` | Savol | Вопрос | Question | السؤال |
+| `admin.knowledge.field.answer` | Javob | Ответ | Answer | الجواب |
+| `admin.knowledge.edit_question` | Savolni o‘zgartirish | Изменить вопрос | Change question | تغيير السؤال |
+| `admin.knowledge.edit_answer` | Javobni o‘zgartirish | Изменить ответ | Change answer | تغيير الجواب |
+| `admin.knowledge.fill_translation` | Tarjimani to‘ldirish | Заполнить перевод | Fill in translation | إكمال الترجمة |
+| `admin.knowledge.prompt_question` | Savol matnini kiriting ({lang}), 500 belgigacha: | Введите текст вопроса ({lang}), до 500 символов: | Enter the question text ({lang}), up to 500 characters: | أدخل نص السؤال ({lang}) حتى 500 حرف: |
+| `admin.knowledge.prompt_answer` | Javob matnini kiriting ({lang}), 4000 belgigacha: | Введите текст ответа ({lang}), до 4000 символов: | Enter the answer text ({lang}), up to 4000 characters: | أدخل نص الجواب ({lang}) حتى 4000 حرف: |
+| `admin.knowledge.prompt_translation` | «{field}» ({lang}) uchun yangi qiymatni kiriting: | Введите новое значение для «{field}» ({lang}): | Enter the new value for “{field}” ({lang}): | أدخل القيمة الجديدة لـ «{field}» ({lang}): |
+| `admin.knowledge.invalid_key` | Kalit noto‘g‘ri. Lotin harflari kichik registrda, raqamlar, «_» yoki «-», 64 belgigacha ishlating. | Некорректный ключ. Используйте латиницу в нижнем регистре, цифры, «_» или «-», до 64 символов. | Invalid key. Use lowercase Latin letters, digits, “_” or “-”, up to 64 characters. | المفتاح غير صحيح. استخدم حروفًا لاتينية صغيرة وأرقامًا و«_» أو «-» حتى 64 حرفًا. |
+| `admin.knowledge.key_exists` | Bunday kalitli yozuv allaqachon mavjud. | Запись с таким ключом уже существует. | An entry with this key already exists. | يوجد سجل بهذا المفتاح بالفعل. |
+| `admin.knowledge.invalid_text` | Matn bo‘sh bo‘lmasligi va ruxsat etilgan uzunlikdan oshmasligi kerak. | Текст не должен быть пустым или длиннее допустимого. | The text must not be empty or longer than allowed. | يجب ألا يكون النص فارغًا أو أطول من المسموح. |
+| `admin.knowledge.invalid_number` | 0 dan boshlab butun son kiriting. | Введите целое число от 0. | Enter an integer from 0. | أدخل عددًا صحيحًا من 0. |
+| `admin.knowledge.price_terms` | Matnda narxlar, valyutalar yoki qiymat haqidagi so‘zlar bo‘lmasligi kerak: narxlarni faqat tizim belgilaydi. | Текст не должен содержать цены, валюты или упоминания стоимости: цены определяет только система. | The text must not contain prices, currencies or cost mentions: prices are determined only by the system. | يجب ألا يحتوي النص على أسعار أو عملات أو ذكر للتكلفة: الأسعار يحددها النظام فقط. |
+| `admin.knowledge.translations_required` | Barcha 4 tilga tarjimalarsiz yozuvni yoqib bo‘lmaydi. | Нельзя включить запись без переводов на все 4 языка. | An entry cannot be enabled without translations in all 4 languages. | لا يمكن تفعيل السجل بدون ترجمات لجميع اللغات الأربع. |
+| `admin.knowledge.translation_exists` | Bu tilga tarjima allaqachon mavjud. | Перевод на этот язык уже существует. | A translation for this language already exists. | توجد ترجمة لهذه اللغة بالفعل. |
+
+## 13. Что проверить бизнесу перед запуском
 
 1. Узбекские названия и написание (`Mol go‘shtli`, `Tovuq go‘shtli`, `samsa`/`somса`) — носителем языка.
 2. Арабские формулировки и RTL на iOS/Android/Desktop; не заменять `EGP` и латинские плейсхолдеры.

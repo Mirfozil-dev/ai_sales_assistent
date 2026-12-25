@@ -29,6 +29,8 @@ from app.channels.telegram.keyboards import (
     ADMIN_DELIVERY_PREFIX,
     ADMIN_JUICE_CALLBACK,
     ADMIN_JUICE_PREFIX,
+    ADMIN_KNOWLEDGE_CALLBACK,
+    ADMIN_KNOWLEDGE_PREFIX,
     ADMIN_MENU_BACK,
     CALENDAR_PRODUCT_BY_CODE,
     LANGUAGE_BUTTON_ORDER,
@@ -43,6 +45,11 @@ from app.channels.telegram.keyboards import (
     admin_catalog_list_keyboard,
     admin_delivery_keyboard,
     admin_juice_keyboard,
+    admin_knowledge_delete_keyboard,
+    admin_knowledge_entry_keyboard,
+    admin_knowledge_list_keyboard,
+    admin_knowledge_locale_keyboard,
+    admin_knowledge_translations_keyboard,
     admin_menu_keyboard,
     admin_options_keyboard,
     admin_order_delivery_keyboard,
@@ -135,6 +142,23 @@ from app.services.config_admin import (
     CatalogAdminService,
     ConfigAdminError,
     DeliveryAdminService,
+)
+from app.services.knowledge_admin import (
+    KNOWLEDGE_FORBIDDEN,
+    KNOWLEDGE_INVALID_KEY,
+    KNOWLEDGE_INVALID_NUMBER,
+    KNOWLEDGE_INVALID_TEXT,
+    KNOWLEDGE_KEY_EXISTS,
+    KNOWLEDGE_NOT_FOUND,
+    KNOWLEDGE_PRICE_TERMS,
+    KNOWLEDGE_TRANSLATION_EXISTS,
+    KNOWLEDGE_TRANSLATION_MISSING,
+    KNOWLEDGE_TRANSLATIONS_REQUIRED,
+    AdminKnowledgeEntry,
+    KnowledgeAdminError,
+    KnowledgeAdminService,
+    validate_key,
+    validate_translation_text,
 )
 from app.services.order_admin import (
     ORDER_ALREADY_PAID,
@@ -350,6 +374,49 @@ CALENDAR_TEXT_STEPS: frozenset[str] = frozenset(
     }
 )
 JUICE_TEXT_STEPS: frozenset[str] = frozenset({"juice_qty"})
+KNOWLEDGE_EDIT_CODES: dict[str, str] = {
+    "k": "key",
+    "c": "category",
+    "s": "sort_order",
+}
+KNOWLEDGE_FIELD_PROMPTS: dict[str, str] = {
+    "key": "admin.knowledge.prompt_key",
+    "category": "admin.knowledge.prompt_category",
+    "sort_order": "admin.knowledge.prompt_sort_order",
+}
+KNOWLEDGE_TRANSLATION_FIELD_CODES: dict[str, str] = {
+    "q": "question",
+    "a": "answer",
+}
+KNOWLEDGE_ERROR_KEYS: dict[str, str] = {
+    KNOWLEDGE_FORBIDDEN: "admin.access_denied",
+    KNOWLEDGE_NOT_FOUND: "error.stale_button",
+    KNOWLEDGE_INVALID_KEY: "admin.knowledge.invalid_key",
+    KNOWLEDGE_INVALID_TEXT: "admin.knowledge.invalid_text",
+    KNOWLEDGE_INVALID_NUMBER: "admin.knowledge.invalid_number",
+    KNOWLEDGE_KEY_EXISTS: "admin.knowledge.key_exists",
+    KNOWLEDGE_PRICE_TERMS: "admin.knowledge.price_terms",
+    KNOWLEDGE_TRANSLATIONS_REQUIRED: "admin.knowledge.translations_required",
+    KNOWLEDGE_TRANSLATION_MISSING: "error.stale_button",
+    KNOWLEDGE_TRANSLATION_EXISTS: "admin.knowledge.translation_exists",
+}
+KNOWLEDGE_RETRYABLE: frozenset[str] = frozenset(
+    {
+        KNOWLEDGE_INVALID_KEY,
+        KNOWLEDGE_INVALID_TEXT,
+        KNOWLEDGE_INVALID_NUMBER,
+        KNOWLEDGE_KEY_EXISTS,
+        KNOWLEDGE_PRICE_TERMS,
+    }
+)
+KNOWLEDGE_TEXT_STEPS: frozenset[str] = frozenset(
+    {
+        "knowledge_new",
+        "knowledge_field",
+        "knowledge_translation",
+        "knowledge_translation_new",
+    }
+)
 
 
 class AdminHandler:
@@ -676,6 +743,11 @@ class AdminHandler:
                 session, contact, admin, state, text, request_id=request_id
             )
 
+        if step in KNOWLEDGE_TEXT_STEPS:
+            return await self._knowledge_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+
         if step in ORDER_TEXT_STEPS:
             return await self._order_text(
                 session, contact, admin, state, text, request_id=request_id
@@ -766,6 +838,14 @@ class AdminHandler:
                     callback_answer=self._alert(locale, "admin.access_denied")
                 )
             return await self._juice_callback(
+                session, contact, admin, token, request_id=request_id
+            )
+        if token == ADMIN_KNOWLEDGE_CALLBACK or token.startswith(ADMIN_KNOWLEDGE_PREFIX):
+            if Permission.KNOWLEDGE_MANAGE not in perms:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.access_denied")
+                )
+            return await self._knowledge_callback(
                 session, contact, admin, token, request_id=request_id
             )
         if token in SECTION_REQUIREMENTS:
@@ -2627,6 +2707,847 @@ class AdminHandler:
         if outcome.replies:
             return outcome
         return HandlerOutcome(replies=[Reply(self._t.t(locale, "admin.juice.saved"))])
+
+    # ---------- База знаний: записи, переводы, активность ----------
+
+    def _knowledge_error_key(self, code: str) -> str:
+        return KNOWLEDGE_ERROR_KEYS.get(code, "error.stale_button")
+
+    def _knowledge_card_text(self, locale: str, item: AdminKnowledgeEntry) -> str:
+        entry = item.entry
+        missing = item.missing_locales
+        translations_value = (
+            self._t.t(locale, "admin.knowledge.translations_complete")
+            if not missing
+            else self._t.t(
+                locale,
+                "admin.knowledge.translations_missing",
+                locales=", ".join(missing),
+            )
+        )
+        return "\n".join(
+            [
+                self._t.t(
+                    locale,
+                    "admin.knowledge.card_title",
+                    entry=html.escape(entry.key, quote=False),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.knowledge.category_line",
+                    value=html.escape(entry.category, quote=False),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.knowledge.sort_order_line",
+                    value=str(entry.sort_order),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.knowledge.status_line",
+                    value=self._t.t(
+                        locale,
+                        "admin.knowledge.status_active"
+                        if entry.is_active
+                        else "admin.knowledge.status_inactive",
+                    ),
+                ),
+                self._t.t(
+                    locale,
+                    "admin.knowledge.translations_line",
+                    value=translations_value,
+                ),
+            ]
+        )
+
+    async def _knowledge_list_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        *,
+        prefix: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = KnowledgeAdminService(session, clock=self._clock)
+        try:
+            items = await service.list_entries(
+                actor_admin_id=admin.admin_id, locale=locale
+            )
+        except KnowledgeAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(
+                    locale, self._knowledge_error_key(exc.code)
+                )
+            )
+        buttons = [
+            (
+                f"{item.title[:60]} — {item.entry.key} "
+                f"{'✓' if item.entry.is_active else '—'}",
+                str(item.entry.id),
+            )
+            for item in items
+        ]
+        hint_key = (
+            "admin.knowledge.list_empty" if not items else "admin.knowledge.list_hint"
+        )
+        text = (
+            f"{self._t.t(locale, 'admin.knowledge.list_title')}\n\n"
+            f"{self._t.t(locale, hint_key)}"
+        )
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        return HandlerOutcome(
+            replies=[
+                Reply(text, admin_knowledge_list_keyboard(self._t, locale, buttons))
+            ]
+        )
+
+    async def _knowledge_entry_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        entry_id: uuid.UUID,
+        *,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = KnowledgeAdminService(session, clock=self._clock)
+        try:
+            item = await service.get_entry(
+                actor_admin_id=admin.admin_id, entry_id=entry_id, locale=locale
+            )
+        except KnowledgeAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(
+                    locale, self._knowledge_error_key(exc.code)
+                )
+            )
+        text = self._knowledge_card_text(locale, item)
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    text,
+                    admin_knowledge_entry_keyboard(
+                        self._t, locale, entry_id=str(entry_id)
+                    ),
+                )
+            ],
+            callback_answer=callback_answer,
+        )
+
+    async def _knowledge_locale_outcome(
+        self,
+        session: AsyncSession,
+        admin: AdminContext,
+        entry_id: uuid.UUID,
+        locale_code: str,
+        *,
+        prefix: str | None = None,
+        callback_answer: CallbackAnswer | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        service = KnowledgeAdminService(session, clock=self._clock)
+        try:
+            item = await service.get_entry(
+                actor_admin_id=admin.admin_id, entry_id=entry_id, locale=locale
+            )
+        except KnowledgeAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(
+                    locale, self._knowledge_error_key(exc.code)
+                )
+            )
+        translation = item.translations.get(locale_code)
+        lines = [
+            self._t.t(
+                locale,
+                "admin.knowledge.translation_locale_title",
+                entry=html.escape(item.entry.key, quote=False),
+                lang=self._language_label(locale, locale_code),
+            )
+        ]
+        if translation is None:
+            lines.extend(
+                ["", self._t.t(locale, "admin.knowledge.translation_missing")]
+            )
+        else:
+            lines.extend(
+                [
+                    "",
+                    self._t.t(
+                        locale,
+                        "admin.knowledge.question_line",
+                        value=html.escape(translation.question, quote=False),
+                    ),
+                    self._t.t(
+                        locale,
+                        "admin.knowledge.answer_line",
+                        value=html.escape(translation.answer, quote=False),
+                    ),
+                ]
+            )
+        text = "\n".join(lines)
+        if prefix:
+            text = f"{prefix}\n\n{text}"
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    text,
+                    admin_knowledge_locale_keyboard(
+                        self._t,
+                        locale,
+                        entry_id=str(entry_id),
+                        locale_code=locale_code,
+                        exists=translation is not None,
+                    ),
+                )
+            ],
+            callback_answer=callback_answer,
+        )
+
+    async def _knowledge_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        token: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        if token == ADMIN_KNOWLEDGE_CALLBACK:
+            await self._clear_state_save(session, contact)
+            outcome = await self._knowledge_list_outcome(session, admin)
+            return self._as_callback(outcome) if outcome.replies else outcome
+        if not token.startswith(ADMIN_KNOWLEDGE_PREFIX):
+            await self._clear_state_save(session, contact)
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        parts = token[len(ADMIN_KNOWLEDGE_PREFIX) :].split(":")
+        kind = parts[0] if parts else ""
+        service = KnowledgeAdminService(session, clock=self._clock)
+
+        if kind == "new" and len(parts) == 1:
+            await self._clear_state_save(session, contact)
+            await self._save_state(
+                session,
+                contact,
+                {"step": "knowledge_new", "field": "key"},
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, "admin.knowledge.prompt_new_key"),
+                        self._cancel_keyboard(locale, ADMIN_KNOWLEDGE_CALLBACK),
+                    )
+                ],
+            )
+
+        if kind == "v" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            if entry_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            return await self._knowledge_entry_outcome(
+                session, admin, entry_id, callback_answer=CallbackAnswer()
+            )
+
+        if kind == "e" and len(parts) == 3:
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            field = KNOWLEDGE_EDIT_CODES.get(parts[2])
+            if entry_id is None or field is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                await service.get_entry(
+                    actor_admin_id=admin.admin_id, entry_id=entry_id, locale=locale
+                )
+            except KnowledgeAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._knowledge_error_key(exc.code)
+                    )
+                )
+            await self._save_state(
+                session,
+                contact,
+                {
+                    "step": "knowledge_field",
+                    "entry_id": str(entry_id),
+                    "field": field,
+                },
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, KNOWLEDGE_FIELD_PROMPTS[field]),
+                        self._cancel_keyboard(
+                            locale, f"{ADMIN_KNOWLEDGE_PREFIX}v:{entry_id}"
+                        ),
+                    )
+                ],
+            )
+
+        if kind == "t" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            if entry_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                current = await service.get_entry(
+                    actor_admin_id=admin.admin_id, entry_id=entry_id, locale=locale
+                )
+                await service.set_active(
+                    actor_admin_id=admin.admin_id,
+                    entry_id=entry_id,
+                    value=not current.entry.is_active,
+                    locale=locale,
+                    request_id=request_id,
+                )
+            except KnowledgeAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._knowledge_error_key(exc.code)
+                    )
+                )
+            return await self._knowledge_entry_outcome(
+                session, admin, entry_id, callback_answer=CallbackAnswer()
+            )
+
+        if kind == "del" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            if entry_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                item = await service.get_entry(
+                    actor_admin_id=admin.admin_id, entry_id=entry_id, locale=locale
+                )
+            except KnowledgeAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._knowledge_error_key(exc.code)
+                    )
+                )
+            text = self._t.t(
+                locale,
+                "admin.knowledge.delete_confirm",
+                entry=html.escape(item.entry.key, quote=False),
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        text,
+                        admin_knowledge_delete_keyboard(
+                            self._t, locale, entry_id=str(entry_id)
+                        ),
+                    )
+                ],
+            )
+
+        if kind == "delok" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            if entry_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                await service.delete_entry(
+                    actor_admin_id=admin.admin_id,
+                    entry_id=entry_id,
+                    request_id=request_id,
+                )
+            except KnowledgeAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._knowledge_error_key(exc.code)
+                    )
+                )
+            outcome = await self._knowledge_list_outcome(
+                session,
+                admin,
+                prefix=self._t.t(locale, "admin.knowledge.deleted"),
+            )
+            if outcome.replies:
+                outcome.callback_answer = CallbackAnswer()
+                return outcome
+            return HandlerOutcome(callback_answer=CallbackAnswer())
+
+        if kind == "tr" and len(parts) == 2:
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            if entry_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                item = await service.get_entry(
+                    actor_admin_id=admin.admin_id, entry_id=entry_id, locale=locale
+                )
+            except KnowledgeAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._knowledge_error_key(exc.code)
+                    )
+                )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.knowledge.translations_title",
+                            entry=html.escape(item.entry.key, quote=False),
+                        ),
+                        admin_knowledge_translations_keyboard(
+                            self._t,
+                            locale,
+                            entry_id=str(entry_id),
+                            available=list(item.translations),
+                        ),
+                    )
+                ],
+            )
+
+        if (
+            kind == "tr"
+            and len(parts) == 3
+            and parts[2] in SUPPORTED_LOCALES
+        ):
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            if entry_id is None:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            return await self._knowledge_locale_outcome(
+                session,
+                admin,
+                entry_id,
+                parts[2],
+                callback_answer=CallbackAnswer(),
+            )
+
+        if (
+            kind == "tr"
+            and len(parts) == 4
+            and parts[2] in SUPPORTED_LOCALES
+        ):
+            await self._clear_state_save(session, contact)
+            entry_id = self._parse_uuid(parts[1])
+            code = parts[2]
+            action = parts[3]
+            if entry_id is None or (
+                action not in KNOWLEDGE_TRANSLATION_FIELD_CODES and action != "fill"
+            ):
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                item = await service.get_entry(
+                    actor_admin_id=admin.admin_id, entry_id=entry_id, locale=locale
+                )
+            except KnowledgeAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._knowledge_error_key(exc.code)
+                    )
+                )
+            cancel_callback = f"{ADMIN_KNOWLEDGE_PREFIX}tr:{entry_id}:{code}"
+            lang = self._language_label(locale, code)
+            if action == "fill":
+                if code in item.translations:
+                    return HandlerOutcome(
+                        callback_answer=self._alert(locale, "error.stale_button")
+                    )
+                await self._save_state(
+                    session,
+                    contact,
+                    {
+                        "step": "knowledge_translation_new",
+                        "entry_id": str(entry_id),
+                        "locale_code": code,
+                        "field": "question",
+                    },
+                )
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(),
+                    replies=[
+                        Reply(
+                            self._t.t(
+                                locale,
+                                "admin.knowledge.prompt_question",
+                                lang=lang,
+                            ),
+                            self._cancel_keyboard(locale, cancel_callback),
+                        )
+                    ],
+                )
+            field = KNOWLEDGE_TRANSLATION_FIELD_CODES[action]
+            if code not in item.translations:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            await self._save_state(
+                session,
+                contact,
+                {
+                    "step": "knowledge_translation",
+                    "entry_id": str(entry_id),
+                    "locale_code": code,
+                    "field": field,
+                },
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(
+                            locale,
+                            "admin.knowledge.prompt_translation",
+                            field=self._t.t(
+                                locale, f"admin.knowledge.field.{field}"
+                            ),
+                            lang=lang,
+                        ),
+                        self._cancel_keyboard(locale, cancel_callback),
+                    )
+                ],
+            )
+
+        await self._clear_state_save(session, contact)
+        return HandlerOutcome(
+            callback_answer=self._alert(locale, "error.stale_button")
+        )
+
+    async def _knowledge_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        step = state.get("step")
+        if step == "knowledge_new":
+            return await self._knowledge_new_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+        if step == "knowledge_field":
+            return await self._knowledge_field_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+        if step == "knowledge_translation":
+            return await self._knowledge_translation_text(
+                session, contact, admin, state, text, request_id=request_id
+            )
+        return await self._knowledge_new_translation_text(
+            session, contact, admin, state, text, request_id=request_id
+        )
+
+    async def _knowledge_new_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        field = state.get("field")
+        service = KnowledgeAdminService(session, clock=self._clock)
+        if field == "key":
+            try:
+                clean_key = validate_key(text)
+                exists = await service.key_exists(
+                    actor_admin_id=admin.admin_id, key=clean_key
+                )
+            except KnowledgeAdminError as exc:
+                key = self._knowledge_error_key(exc.code)
+                if exc.code in KNOWLEDGE_RETRYABLE:
+                    return self._text_error(locale, key, ADMIN_KNOWLEDGE_CALLBACK)
+                await self._clear_state_save(session, contact)
+                return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+            if exists:
+                return self._text_error(
+                    locale, "admin.knowledge.key_exists", ADMIN_KNOWLEDGE_CALLBACK
+                )
+            await self._save_state(
+                session,
+                contact,
+                {"step": "knowledge_new", "field": "category", "key": clean_key},
+            )
+            return HandlerOutcome(
+                replies=[
+                    Reply(
+                        self._t.t(locale, "admin.knowledge.prompt_new_category"),
+                        self._cancel_keyboard(locale, ADMIN_KNOWLEDGE_CALLBACK),
+                    )
+                ]
+            )
+        raw_key = state.get("key")
+        if not isinstance(raw_key, str):
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        try:
+            item = await service.create_entry(
+                actor_admin_id=admin.admin_id,
+                key=raw_key,
+                category=text,
+                request_id=request_id,
+            )
+        except KnowledgeAdminError as exc:
+            key = self._knowledge_error_key(exc.code)
+            if exc.code in {KNOWLEDGE_INVALID_TEXT, KNOWLEDGE_PRICE_TERMS}:
+                return self._text_error(locale, key, ADMIN_KNOWLEDGE_CALLBACK)
+            await self._clear_state_save(session, contact)
+            outcome = await self._knowledge_list_outcome(
+                session, admin, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._knowledge_entry_outcome(
+            session,
+            admin,
+            item.entry.id,
+            prefix=self._t.t(locale, "admin.knowledge.created"),
+        )
+        if outcome.replies:
+            return HandlerOutcome(replies=outcome.replies)
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "admin.knowledge.created"))]
+        )
+
+    async def _knowledge_field_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        entry_id = self._parse_uuid(state.get("entry_id"))
+        field = state.get("field")
+        if (
+            entry_id is None
+            or not isinstance(field, str)
+            or field not in KNOWLEDGE_FIELD_PROMPTS
+        ):
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        service = KnowledgeAdminService(session, clock=self._clock)
+        try:
+            await service.update_field(
+                actor_admin_id=admin.admin_id,
+                entry_id=entry_id,
+                field=field,
+                raw=text,
+                locale=locale,
+                request_id=request_id,
+            )
+        except KnowledgeAdminError as exc:
+            key = self._knowledge_error_key(exc.code)
+            if exc.code in KNOWLEDGE_RETRYABLE:
+                return self._text_error(
+                    locale, key, f"{ADMIN_KNOWLEDGE_PREFIX}v:{entry_id}"
+                )
+            await self._clear_state_save(session, contact)
+            outcome = await self._knowledge_entry_outcome(
+                session, admin, entry_id, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._knowledge_entry_outcome(
+            session,
+            admin,
+            entry_id,
+            prefix=self._t.t(locale, "admin.knowledge.saved"),
+        )
+        if outcome.replies:
+            return HandlerOutcome(replies=outcome.replies)
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "error.stale_button"))]
+        )
+
+    async def _knowledge_translation_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        entry_id = self._parse_uuid(state.get("entry_id"))
+        code = state.get("locale_code")
+        field = state.get("field")
+        if (
+            entry_id is None
+            or not isinstance(code, str)
+            or code not in SUPPORTED_LOCALES
+            or not isinstance(field, str)
+            or field not in KNOWLEDGE_TRANSLATION_FIELD_CODES.values()
+        ):
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        service = KnowledgeAdminService(session, clock=self._clock)
+        try:
+            await service.set_translation_field(
+                actor_admin_id=admin.admin_id,
+                entry_id=entry_id,
+                locale_code=code,
+                field=field,
+                raw=text,
+                locale=locale,
+                request_id=request_id,
+            )
+        except KnowledgeAdminError as exc:
+            key = self._knowledge_error_key(exc.code)
+            if exc.code in KNOWLEDGE_RETRYABLE:
+                return self._text_error(
+                    locale, key, f"{ADMIN_KNOWLEDGE_PREFIX}tr:{entry_id}:{code}"
+                )
+            await self._clear_state_save(session, contact)
+            outcome = await self._knowledge_locale_outcome(
+                session, admin, entry_id, code, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._knowledge_locale_outcome(
+            session,
+            admin,
+            entry_id,
+            code,
+            prefix=self._t.t(locale, "admin.knowledge.saved"),
+        )
+        if outcome.replies:
+            return HandlerOutcome(replies=outcome.replies)
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "error.stale_button"))]
+        )
+
+    async def _knowledge_new_translation_text(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        state: dict[str, Any],
+        text: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        entry_id = self._parse_uuid(state.get("entry_id"))
+        code = state.get("locale_code")
+        field = state.get("field")
+        if (
+            entry_id is None
+            or not isinstance(code, str)
+            or code not in SUPPORTED_LOCALES
+            or field not in {"question", "answer"}
+        ):
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        cancel = f"{ADMIN_KNOWLEDGE_PREFIX}tr:{entry_id}:{code}"
+        lang = self._language_label(locale, code)
+        if field == "question":
+            try:
+                question = validate_translation_text("question", text)
+            except KnowledgeAdminError as exc:
+                key = self._knowledge_error_key(exc.code)
+                if exc.code in {KNOWLEDGE_INVALID_TEXT, KNOWLEDGE_PRICE_TERMS}:
+                    return self._text_error(locale, key, cancel)
+                await self._clear_state_save(session, contact)
+                return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+            await self._save_state(
+                session,
+                contact,
+                {
+                    "step": "knowledge_translation_new",
+                    "entry_id": str(entry_id),
+                    "locale_code": code,
+                    "field": "answer",
+                    "question": question,
+                },
+            )
+            return HandlerOutcome(
+                replies=[
+                    Reply(
+                        self._t.t(locale, "admin.knowledge.prompt_answer", lang=lang),
+                        self._cancel_keyboard(locale, cancel),
+                    )
+                ]
+            )
+        question = state.get("question")
+        if not isinstance(question, str) or not question:
+            await self._clear_state_save(session, contact)
+            return self._menu_outcome(admin)
+        service = KnowledgeAdminService(session, clock=self._clock)
+        try:
+            await service.create_translation(
+                actor_admin_id=admin.admin_id,
+                entry_id=entry_id,
+                locale_code=code,
+                question=question,
+                answer=text,
+                locale=locale,
+                request_id=request_id,
+            )
+        except KnowledgeAdminError as exc:
+            key = self._knowledge_error_key(exc.code)
+            if exc.code in {KNOWLEDGE_INVALID_TEXT, KNOWLEDGE_PRICE_TERMS}:
+                return self._text_error(locale, key, cancel)
+            await self._clear_state_save(session, contact)
+            outcome = await self._knowledge_locale_outcome(
+                session, admin, entry_id, code, prefix=self._t.t(locale, key)
+            )
+            if outcome.replies:
+                return HandlerOutcome(replies=outcome.replies)
+            return HandlerOutcome(replies=[Reply(self._t.t(locale, key))])
+        await self._clear_state_save(session, contact)
+        outcome = await self._knowledge_locale_outcome(
+            session,
+            admin,
+            entry_id,
+            code,
+            prefix=self._t.t(locale, "admin.knowledge.saved"),
+        )
+        if outcome.replies:
+            return HandlerOutcome(replies=outcome.replies)
+        return HandlerOutcome(
+            replies=[Reply(self._t.t(locale, "error.stale_button"))]
+        )
 
     # ---------- Заказы: карточка, действия, токены ----------
 

@@ -161,7 +161,7 @@ def test_calendar_keyboard_states_navigation_and_quick_buttons() -> None:
     }
     assert day_buttons["cal:pick:2026-12-24"] == "24"
     assert day_buttons["cal:full:2026-12-25"] == "25•"
-    assert day_buttons["cal:unavail:2026-12-26"] == "26×"
+    assert day_buttons["cal:unavail:2026-12-26"] == "26"
     # Соседние месяцы пустые (календарные ячейки с cal:noop).
     assert any(
         button["callback_data"] == "cal:noop" and button["text"] == "—"

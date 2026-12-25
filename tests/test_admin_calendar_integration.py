@@ -825,10 +825,10 @@ async def test_calendar_active_orders_confirm_and_overbook_warning(
     assert calendar_row is not None and calendar_row.is_enabled is False
     assert capacity_row is not None and capacity_row.is_closed is True
 
-    # Месяц показывает закрытую дату символом «×».
+    # Месяц показывает закрытую дату обычным числом (без значка «×»).
     month_replies, _answers = await owner.cb("adm:cal:m:2026-12")
     month_buttons = buttons(month_replies[0].reply_markup)
-    assert month_buttons[f"adm:cal:d:{day.isoformat()}"].startswith("28×")
+    assert month_buttons[f"adm:cal:d:{day.isoformat()}"] == "28"
     assert month_buttons["adm:cal:d:2026-12-24"].endswith("·")
 
     audit = await get_audit(calendar_db)

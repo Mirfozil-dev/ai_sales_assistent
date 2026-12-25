@@ -718,7 +718,7 @@ async def test_juice_today_requires_stock_and_future_date_is_preorder(
     calendar = replies[0]
     assert t.t("en", "juice.today_unavailable") in calendar.text
     cal_map = keyboard_buttons(calendar.reply_markup)
-    assert cal_map[f"cal:unavail:{TODAY.isoformat()}"] == f"{TODAY.day}×"
+    assert cal_map[f"cal:unavail:{TODAY.isoformat()}"] == str(TODAY.day)
     assert f"cal:pick:{TOMORROW.isoformat()}" in cal_map
 
     # Сегодня недоступен именно из-за отсутствия остатка сока.
