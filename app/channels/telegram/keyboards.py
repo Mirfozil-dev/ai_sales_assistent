@@ -766,6 +766,33 @@ def admin_delivery_keyboard(
     return {"inline_keyboard": rows}
 
 
+# ---------- Административное состояние системы ----------
+
+ADMIN_HEALTH_CALLBACK = "adm:health"
+
+
+def admin_health_keyboard(
+    translator: Translator, locale: str, *, menu_callback: str = "adm:menu"
+) -> dict[str, Any]:
+    """Состояние системы: обновить снимок и вернуться в меню администратора."""
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": translator.t(locale, "admin.health.refresh"),
+                    "callback_data": ADMIN_HEALTH_CALLBACK,
+                }
+            ],
+            [
+                {
+                    "text": translator.t(locale, "admin.menu.title"),
+                    "callback_data": menu_callback,
+                }
+            ],
+        ]
+    }
+
+
 # ---------- Административная база знаний ----------
 
 ADMIN_KNOWLEDGE_CALLBACK = "adm:knowledge"

@@ -95,6 +95,10 @@ class HandlerOutcome:
     outbox_keys: list[str] = field(default_factory=list)
     # Follow-up сообщения, зависящие от результата доставки ключей outbox.
     delivery_followups: list[DeliveryFollowUp] = field(default_factory=list)
+    # Удалить из чата сообщение, с inline-кнопки которого пришёл callback
+    # (кнопка «Закрыть» в админ-меню): webhook вызывает deleteMessage после
+    # ответа на callback и помечает строку outbox удалённой.
+    delete_source_message: bool = False
 
 
 __all__ = [

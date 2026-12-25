@@ -20,6 +20,7 @@ from app.i18n.translator import get_translator
 from app.logging_setup import configure_logging
 from app.services.ai import AiService
 from app.services.ai_alerts import make_owner_notifier
+from app.services.health_admin import HealthConfig
 from app.web import internal, telegram
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,11 @@ def create_app(
                 bot_id=resolved_settings.telegram_bot_id or 0,
                 session_factory=database.session_factory,
                 messaging=telegram_client,
-                handler=BotHandler(app.state.translator, ai_config=ai_config),
+                handler=BotHandler(
+                    app.state.translator,
+                    ai_config=ai_config,
+                    health_config=HealthConfig.from_settings(resolved_settings),
+                ),
                 lease_seconds=resolved_settings.conversation_lease_seconds,
                 bootstrap_owner_telegram_id=resolved_settings.bootstrap_owner_telegram_id,
                 ai_service=ai_service,

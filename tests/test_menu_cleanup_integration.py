@@ -123,7 +123,12 @@ def message_update(update_id: int, *, text: str, chat_id: int) -> dict[str, Any]
 
 
 def callback_update(
-    update_id: int, *, data: str, callback_id: str, chat_id: int
+    update_id: int,
+    *,
+    data: str,
+    callback_id: str,
+    chat_id: int,
+    message_id: int = 1,
 ) -> dict[str, Any]:
     return {
         "update_id": update_id,
@@ -138,7 +143,7 @@ def callback_update(
             "chat_instance": "ci",
             "data": data,
             "message": {
-                "message_id": 1,
+                "message_id": message_id,
                 "date": 1766500000,
                 "chat": {"id": chat_id, "type": "private"},
                 "from": {"id": TEST_BOT_ID, "is_bot": True, "first_name": "Bot"},
@@ -373,3 +378,86 @@ async def test_menu_navigation_deletes_old_inline_messages(
     assert (
         await row_by_message_id(clean_db, catalog_list_again_id)
     ).deleted_at is None
+
+
+class FailingDeleteMessaging(FakeMessaging):
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        raise RuntimeError("delete failed")
+
+
+async def test_admin_close_deletes_menu_message(clean_db: Database) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    processor = build_processor(clean_db, messaging)
+    owner = Driver(processor, messaging, OWNER_ID)
+
+    menu_id = await owner.text("/admin")
+    menu_row = await row_by_message_id(clean_db, menu_id)
+    assert menu_row.deleted_at is None
+    assert menu_row.reply_markup is not None
+
+    before_sent = len(messaging.sent_ids)
+    before_answers = len(messaging.callback_answers)
+    await processor.process(
+        Update.model_validate(
+            callback_update(
+                next(UPDATE_IDS),
+                data="adm:close",
+                callback_id="cb-close",
+                chat_id=OWNER_ID,
+                message_id=menu_id,
+            )
+        )
+    )
+    assert (OWNER_ID, menu_id) in messaging.deleted
+    assert len(messaging.sent_ids) == before_sent
+    answers = messaging.callback_answers[before_answers:]
+    assert len(answers) == 1
+    assert answers[0]["text"] == t.t("ru", "common.done")
+    assert answers[0]["show_alert"] is False
+    assert (await row_by_message_id(clean_db, menu_id)).deleted_at is not None
+
+    # После закрытия старое меню уже помечено удалённым: следующая навигация
+    # не пытается удалить его повторно.
+    deleted_before = len(messaging.deleted)
+    new_menu_id = await owner.text("/admin")
+    catalog_id, _answers = await owner.cb("adm:catalog")
+    new_deletions = messaging.deleted[deleted_before:]
+    assert (OWNER_ID, menu_id) not in new_deletions
+    assert (OWNER_ID, new_menu_id) in new_deletions
+    assert (OWNER_ID, catalog_id) not in new_deletions
+
+
+async def test_admin_close_delete_error_does_not_break_update(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FailingDeleteMessaging()
+    processor = build_processor(clean_db, messaging)
+    owner = Driver(processor, messaging, OWNER_ID)
+    menu_id = await owner.text("/admin")
+
+    before_answers = len(messaging.callback_answers)
+    await processor.process(
+        Update.model_validate(
+            callback_update(
+                next(UPDATE_IDS),
+                data="adm:close",
+                callback_id="cb-close-fail",
+                chat_id=OWNER_ID,
+                message_id=menu_id,
+            )
+        )
+    )
+    answers = messaging.callback_answers[before_answers:]
+    assert len(answers) == 1
+    assert answers[0]["text"] == t.t("ru", "common.done")
+    # Строка outbox не помечена удалённой, так как вызов Telegram упал.
+    assert (await row_by_message_id(clean_db, menu_id)).deleted_at is None
+
+    # Бот продолжает отвечать на следующие команды.
+    before_sent = len(messaging.sent_ids)
+    menu_again_id = await owner.text("/admin")
+    assert len(messaging.sent_ids) == before_sent + 1
+    assert menu_again_id != menu_id
+    assert (await row_by_message_id(clean_db, menu_again_id)).deleted_at is None

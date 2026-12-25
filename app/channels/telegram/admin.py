@@ -13,7 +13,7 @@ import uuid
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from app.channels.telegram.keyboards import (
     ADMIN_CATALOG_PREFIX,
     ADMIN_DELIVERY_CALLBACK,
     ADMIN_DELIVERY_PREFIX,
+    ADMIN_HEALTH_CALLBACK,
     ADMIN_JUICE_CALLBACK,
     ADMIN_JUICE_PREFIX,
     ADMIN_KNOWLEDGE_CALLBACK,
@@ -44,6 +45,7 @@ from app.channels.telegram.keyboards import (
     admin_calendar_month_keyboard,
     admin_catalog_list_keyboard,
     admin_delivery_keyboard,
+    admin_health_keyboard,
     admin_juice_keyboard,
     admin_knowledge_delete_keyboard,
     admin_knowledge_entry_keyboard,
@@ -143,6 +145,13 @@ from app.services.config_admin import (
     ConfigAdminError,
     DeliveryAdminService,
 )
+from app.services.health_admin import (
+    HEALTH_FORBIDDEN,
+    HealthAdminError,
+    HealthAdminService,
+    HealthConfig,
+    HealthSnapshot,
+)
 from app.services.knowledge_admin import (
     KNOWLEDGE_FORBIDDEN,
     KNOWLEDGE_INVALID_KEY,
@@ -235,7 +244,11 @@ ADMIN_SECTIONS: tuple[tuple[str, str, frozenset[Permission]], ...] = (
         frozenset({Permission.READY_STOCK_MANAGE}),
     ),
     ("adm:knowledge", "admin.knowledge", frozenset({Permission.KNOWLEDGE_MANAGE})),
-    ("adm:health", "admin.health", frozenset({Permission.SETTINGS_MANAGE})),
+    (
+        ADMIN_HEALTH_CALLBACK,
+        "admin.health",
+        frozenset({Permission.SETTINGS_MANAGE}),
+    ),
 )
 SECTION_REQUIREMENTS: dict[str, frozenset[Permission]] = {
     callback: required for callback, _key, required in ADMIN_SECTIONS
@@ -419,10 +432,22 @@ KNOWLEDGE_TEXT_STEPS: frozenset[str] = frozenset(
 )
 
 
+HEALTH_ERROR_KEYS: dict[str, str] = {
+    HEALTH_FORBIDDEN: "admin.access_denied",
+}
+
+
 class AdminHandler:
-    def __init__(self, translator: Translator, *, clock=utc_now) -> None:
+    def __init__(
+        self,
+        translator: Translator,
+        *,
+        clock=utc_now,
+        health_config: HealthConfig | None = None,
+    ) -> None:
         self._t = translator
         self._clock = clock
+        self._health_config = health_config or HealthConfig()
 
     def _now(self) -> datetime:
         return self._clock()
@@ -583,6 +608,34 @@ class AdminHandler:
         assert contact.admin is not None  # noqa: S101 - проверено вызывающим
         await self._clear_state_save(session, contact)
         return self._menu_outcome(contact.admin)
+
+    async def handle_health_command(
+        self, session: AsyncSession, contact: ContactContext
+    ) -> HandlerOutcome:
+        """Текстовая команда ``/admin health`` — тот же снимок, что ``adm:health``."""
+        assert contact.admin is not None  # noqa: S101 - проверено вызывающим
+        admin = contact.admin
+        locale = admin.locale
+        await self._clear_state_save(session, contact)
+        if Permission.SETTINGS_MANAGE not in permissions_for(admin.role_code):
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "admin.access_denied"))]
+            )
+        service = HealthAdminService(session, self._health_config, clock=self._clock)
+        try:
+            snapshot = await service.snapshot(actor_admin_id=admin.admin_id)
+        except HealthAdminError as exc:
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, self._health_error_key(exc.code)))]
+            )
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    self._health_text(locale, snapshot),
+                    admin_health_keyboard(self._t, locale),
+                )
+            ]
+        )
 
     def _menu_outcome(self, admin: AdminContext) -> HandlerOutcome:
         locale = admin.locale
@@ -794,8 +847,12 @@ class AdminHandler:
         perms = permissions_for(admin.role_code)
 
         if token == "adm:close":
+            # Закрытие админ-меню: выходим из незавершённой формы и удаляем
+            # само сообщение с inline-кнопками (webhook вызовет deleteMessage).
+            await self._clear_state_save(session, contact)
             return HandlerOutcome(
-                callback_answer=CallbackAnswer(text=self._t.t(locale, "common.done"))
+                callback_answer=CallbackAnswer(text=self._t.t(locale, "common.done")),
+                delete_source_message=True,
             )
         if token == ADMIN_MENU_BACK:
             await self._clear_state_save(session, contact)
@@ -840,6 +897,12 @@ class AdminHandler:
             return await self._juice_callback(
                 session, contact, admin, token, request_id=request_id
             )
+        if token == ADMIN_HEALTH_CALLBACK:
+            if Permission.SETTINGS_MANAGE not in perms:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.access_denied")
+                )
+            return await self._health_callback(session, contact, admin)
         if token == ADMIN_KNOWLEDGE_CALLBACK or token.startswith(ADMIN_KNOWLEDGE_PREFIX):
             if Permission.KNOWLEDGE_MANAGE not in perms:
                 return HandlerOutcome(
@@ -2707,6 +2770,193 @@ class AdminHandler:
         if outcome.replies:
             return outcome
         return HandlerOutcome(replies=[Reply(self._t.t(locale, "admin.juice.saved"))])
+
+    # ---------- Состояние системы (только чтение) ----------
+
+    @staticmethod
+    def _health_error_key(code: str) -> str:
+        return HEALTH_ERROR_KEYS.get(code, "error.stale_button")
+
+    @staticmethod
+    def _health_escape(value: str) -> str:
+        return html.escape(value, quote=False)
+
+    def _health_time(self, moment: datetime, tz_name: str) -> str:
+        try:
+            zone = ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            tz_name = "Africa/Cairo"
+            zone = ZoneInfo(tz_name)
+        local = moment.astimezone(zone)
+        return f"{local.strftime('%d.%m.%Y %H:%M')} ({tz_name})"
+
+    def _health_text(self, locale: str, snapshot: HealthSnapshot) -> str:
+        t = self._t
+        escape = self._health_escape
+        tz = snapshot.timezone
+        lines: list[str] = [
+            t.t(locale, "admin.health.title"),
+            t.t(
+                locale,
+                "admin.health.generated_at",
+                at=self._health_time(snapshot.generated_at, tz),
+            ),
+            "",
+            t.t(locale, "admin.health.section_orders"),
+            t.t(
+                locale,
+                "admin.health.orders_paused_on"
+                if snapshot.orders_paused
+                else "admin.health.orders_paused_off",
+            ),
+            t.t(locale, "admin.health.active_bookings", count=str(snapshot.active_bookings)),
+            t.t(
+                locale,
+                "admin.health.orders_today",
+                count=str(snapshot.orders_today),
+                tz=escape(tz),
+            ),
+            "",
+            t.t(locale, "admin.health.section_db"),
+        ]
+        used_mb = snapshot.db_size_bytes / (1024 * 1024)
+        limit_mb = max(1, snapshot.db_limit_bytes // (1024 * 1024))
+        percent = used_mb / limit_mb * 100
+        lines.append(
+            t.t(
+                locale,
+                "admin.health.db_size",
+                used=f"{used_mb:.1f}",
+                limit=str(limit_mb),
+                percent=f"{percent:.1f}",
+            )
+        )
+        lines.append(
+            t.t(
+                locale,
+                "admin.health.outbox_errors",
+                failed=str(snapshot.outbox_failed),
+                undeliverable=str(snapshot.outbox_undeliverable),
+                uncertain=str(snapshot.outbox_uncertain),
+            )
+        )
+        lines.extend(
+            [
+                "",
+                t.t(locale, "admin.health.section_limits"),
+                t.t(
+                    locale,
+                    "admin.health.limits_ai",
+                    daily=str(self._health_config.ai_daily_request_limit),
+                    rpm=str(snapshot.ai_rpm_limit),
+                    timeout=str(snapshot.ai_total_timeout_ms),
+                    customer_daily=str(snapshot.ai_customer_daily_limit),
+                    cooldown=str(snapshot.ai_customer_cooldown_seconds),
+                    alert=str(snapshot.ai_alert_window_seconds),
+                ),
+                "",
+                t.t(locale, "admin.health.section_ai"),
+                t.t(
+                    locale,
+                    "admin.health.ai_enabled"
+                    if snapshot.ai_enabled
+                    else "admin.health.ai_disabled",
+                ),
+                t.t(
+                    locale,
+                    "admin.health.chain_version",
+                    version=escape(snapshot.chain_version),
+                ),
+            ]
+        )
+        if snapshot.active_providers:
+            lines.append(
+                t.t(
+                    locale,
+                    "admin.health.providers_active",
+                    providers=escape(", ".join(snapshot.active_providers)),
+                )
+            )
+        else:
+            lines.append(t.t(locale, "admin.health.providers_none"))
+        for item in snapshot.providers:
+            provider = escape(item.provider)
+            if item.configured:
+                lines.append(
+                    t.t(
+                        locale,
+                        "admin.health.provider_usage",
+                        provider=provider,
+                        used=str(item.requests),
+                        limit=str(item.daily_limit),
+                        remaining=str(item.remaining),
+                        failures=str(item.failures),
+                    )
+                )
+            else:
+                lines.append(
+                    t.t(
+                        locale,
+                        "admin.health.provider_not_configured",
+                        provider=provider,
+                    )
+                )
+        if snapshot.open_breakers:
+            breakers = "; ".join(
+                t.t(
+                    locale,
+                    "admin.health.breaker_item",
+                    provider=escape(item.provider),
+                    until=self._health_time(item.open_until, tz),
+                    reason=escape(item.reason or "—"),
+                )
+                for item in snapshot.open_breakers
+            )
+            lines.append(t.t(locale, "admin.health.breakers_open", items=breakers))
+        else:
+            lines.append(t.t(locale, "admin.health.breakers_none"))
+        if snapshot.recent_errors:
+            lines.append(t.t(locale, "admin.health.recent_errors_title"))
+            for error in snapshot.recent_errors:
+                lines.append(
+                    t.t(
+                        locale,
+                        "admin.health.error_item",
+                        provider=escape(error.provider),
+                        model=escape(error.model),
+                        status=escape(error.status),
+                        code=escape(error.error_code or "—"),
+                        at=self._health_time(error.created_at, tz),
+                    )
+                )
+        else:
+            lines.append(t.t(locale, "admin.health.recent_errors_none"))
+        return "\n".join(lines)
+
+    async def _health_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+    ) -> HandlerOutcome:
+        locale = admin.locale
+        await self._clear_state_save(session, contact)
+        service = HealthAdminService(session, self._health_config, clock=self._clock)
+        try:
+            snapshot = await service.snapshot(actor_admin_id=admin.admin_id)
+        except HealthAdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._health_error_key(exc.code))
+            )
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    self._health_text(locale, snapshot),
+                    admin_health_keyboard(self._t, locale),
+                )
+            ],
+            callback_answer=CallbackAnswer(),
+        )
 
     # ---------- База знаний: записи, переводы, активность ----------
 

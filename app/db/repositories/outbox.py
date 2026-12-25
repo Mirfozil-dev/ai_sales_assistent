@@ -132,6 +132,25 @@ class OutboxRepository:
             .values(deleted_at=now or utc_now())
         )
 
+    async def mark_deleted_by_telegram_message(
+        self,
+        conversation_id: uuid.UUID,
+        telegram_message_id: int,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        """Пометить удалённым сообщение бота по его ``telegram_message_id``."""
+        result = await self.session.execute(
+            update(OutboundMessage)
+            .where(
+                OutboundMessage.conversation_id == conversation_id,
+                OutboundMessage.telegram_message_id == telegram_message_id,
+                OutboundMessage.deleted_at.is_(None),
+            )
+            .values(deleted_at=now or utc_now())
+        )
+        return int(result.rowcount or 0)
+
     async def mark_sending(self, message_id: uuid.UUID) -> int | None:
         """Перевести pending → sending и вернуть номер попытки; иначе None."""
         attempts = (

@@ -133,6 +133,50 @@ class OutboxDeliverer:
             deleted += 1
         return deleted
 
+    async def delete_message_for_conversation(
+        self, conversation_id: uuid.UUID, telegram_message_id: int
+    ) -> bool:
+        """Удалить конкретное сообщение бота в чате диалога (кнопка «Закрыть»).
+
+        Ошибки Telegram не отменяют уже выполненный сценарий; для 400/403
+        строка outbox всё равно помечается удалённой, чтобы очистка меню
+        не пыталась удалить её повторно.
+        """
+        async with self._session_factory() as session:
+            conversation = await session.get(Conversation, conversation_id)
+            if conversation is None:  # pragma: no cover - FK гарантирует связь
+                return False
+            chat_id = conversation.external_chat_id
+        try:
+            await self._messaging.delete_message(chat_id, telegram_message_id)
+        except TelegramAPIError as exc:
+            logger.warning(
+                "message_delete_failed",
+                extra={
+                    "chat_id": chat_id,
+                    "telegram_message_id": telegram_message_id,
+                    "error_code": exc.error_code,
+                },
+            )
+            if exc.error_code not in (400, 403):
+                return False
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            logger.warning(
+                "message_delete_failed",
+                extra={
+                    "chat_id": chat_id,
+                    "telegram_message_id": telegram_message_id,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return False
+        async with self._session_factory() as session:
+            await OutboxRepository(session).mark_deleted_by_telegram_message(
+                conversation_id, telegram_message_id
+            )
+            await session.commit()
+        return True
+
     async def _deliver(
         self,
         pending: list[tuple[uuid.UUID, str]],

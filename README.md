@@ -13,7 +13,7 @@ Telegram-ассистент для продажи самсы и домашнег
 - [x] FastAPI: `/healthz` (без БД), `/readyz`, `/internal/tick`, `POST /telegram/webhook` с проверкой секрета;
 - [x] канальный слой: `InboundEvent`, `MessagingPort`, нормализация update (сообщения, геолокация, callback), клиент Bot API, клавиатура геолокации;
 - [x] доменные правила и константы: статусы заказа/оплаты, state machine, RBAC, кратность/упаковки, доставка и ручная цена, бизнес-дата;
-- [x] i18n: словари `uz/ru/en/ar` (462 ключа из `docs/11-content-and-translations.md`), плюрализация, fallback, форматтеры, RTL-марки;
+- [x] i18n: словари `uz/ru/en/ar` (489 ключей из `docs/11-content-and-translations.md`), плюрализация, fallback, форматтеры, RTL-марки;
 - [x] AI-интерфейс, `DisabledProvider` и цепочка fallback `AIChain` (таймауты, проверка intent/товара/FAQ);
 - [x] Alembic (пустой каркас), `scripts/set_webhook.py`, `scripts/generate_secrets.py`;
 - [x] тесты.

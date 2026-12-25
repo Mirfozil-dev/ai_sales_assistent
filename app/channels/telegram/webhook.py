@@ -133,6 +133,7 @@ class WebhookProcessor:
         delivery_keys: list[str] = []
         reply_keys: list[str] = []
         callback_answer: CallbackAnswer | None = None
+        delete_source_message = False
         conversation_id: Any = None
         customer_id: Any = None
         language_code: str | None = None
@@ -216,6 +217,7 @@ class WebhookProcessor:
                 admin=admin_context,
             )
             outcome = await self._handler.handle(session, event, contact)
+            delete_source_message = outcome.delete_source_message
             if event.event_type is not EventType.CALLBACK:
                 await conversations.touch_last_customer_message(conversation.id)
 
@@ -296,6 +298,26 @@ class WebhookProcessor:
             await self._answer_callback(event.callback_id, answer)
 
         deliverer = OutboxDeliverer(self._session_factory, self._messaging)
+        # «Закрыть» в админ-меню: удаляем сообщение, с кнопки которого пришёл
+        # callback, чтобы меню исчезло из чата.
+        if (
+            delete_source_message
+            and event.event_type is EventType.CALLBACK
+            and event.external_message_id is not None
+            and conversation_id is not None
+        ):
+            try:
+                await deliverer.delete_message_for_conversation(
+                    conversation_id, event.external_message_id
+                )
+            except Exception as exc:  # noqa: BLE001 - удаление не должно ломать update
+                logger.warning(
+                    "message_delete_failed",
+                    extra={
+                        "update_id": event.update_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
         report = await deliverer.deliver_keys(delivery_keys)
         if report.failed or report.undeliverable or report.uncertain:
             logger.warning(

@@ -32,6 +32,7 @@ from app.i18n.translator import get_translator
 from app.logging_setup import configure_logging
 from app.services.ai import AiService
 from app.services.ai_alerts import make_owner_notifier
+from app.services.health_admin import HealthConfig
 
 logger = logging.getLogger("app.polling")
 
@@ -112,7 +113,11 @@ async def _run(settings: Settings) -> int:
         bot_id=settings.telegram_bot_id,
         session_factory=database.session_factory,
         messaging=client,
-        handler=BotHandler(translator, ai_config=ai_config),
+        handler=BotHandler(
+            translator,
+            ai_config=ai_config,
+            health_config=HealthConfig.from_settings(settings),
+        ),
         lease_seconds=settings.conversation_lease_seconds,
         bootstrap_owner_telegram_id=settings.bootstrap_owner_telegram_id,
         ai_service=ai_service,

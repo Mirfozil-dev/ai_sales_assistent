@@ -541,7 +541,39 @@
 | `admin.knowledge.translations_required` | Barcha 4 tilga tarjimalarsiz yozuvni yoqib bo‘lmaydi. | Нельзя включить запись без переводов на все 4 языка. | An entry cannot be enabled without translations in all 4 languages. | لا يمكن تفعيل السجل بدون ترجمات لجميع اللغات الأربع. |
 | `admin.knowledge.translation_exists` | Bu tilga tarjima allaqachon mavjud. | Перевод на этот язык уже существует. | A translation for this language already exists. | توجد ترجمة لهذه اللغة بالفعل. |
 
-## 13. Что проверить бизнесу перед запуском
+## 13. Администрирование: состояние системы
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `admin.health.title` | Tizim holati | Состояние системы | System health | حالة النظام |
+| `admin.health.generated_at` | Yangilangan: {at} | Обновлено: {at} | Updated: {at} | آخر تحديث: {at} |
+| `admin.health.section_orders` | Buyurtmalar va bronlar | Заказы и брони | Orders and reservations | الطلبات والحجوزات |
+| `admin.health.orders_paused_on` | Buyurtmalarni qabul qilish: TO‘XTATILGAN (orders_paused) | Приём заказов: НА ПАУЗЕ (orders_paused) | Order intake: PAUSED (orders_paused) | استقبال الطلبات: متوقف مؤقتًا (orders_paused) |
+| `admin.health.orders_paused_off` | Buyurtmalarni qabul qilish: ochiq | Приём заказов: открыт | Order intake: open | استقبال الطلبات: مفتوح |
+| `admin.health.active_bookings` | Faol bronlar: {count} | Активные брони: {count} | Active reservations: {count} | الحجوزات النشطة: {count} |
+| `admin.health.orders_today` | Bugun yaratilgan buyurtmalar ({tz}): {count} | Заказов создано за сегодня ({tz}): {count} | Orders created today ({tz}): {count} | الطلبات التي أُنشئت اليوم ({tz}): {count} |
+| `admin.health.section_db` | Baza va yetkazib berish | База данных и доставка | Database and delivery | قاعدة البيانات والتوصيل |
+| `admin.health.db_size` | Baza hajmi: {used} MB / {limit} MB ({percent}%) | Размер БД: {used} МБ из {limit} МБ ({percent}%) | Database size: {used} MB of {limit} MB ({percent}%) | حجم قاعدة البيانات: {used} ميجابايت من {limit} ميجابايت ({percent}%) |
+| `admin.health.outbox_errors` | Outbox xatolari: failed {failed} · undeliverable {undeliverable} · uncertain {uncertain} | Ошибки outbox: failed {failed} · undeliverable {undeliverable} · uncertain {uncertain} | Outbox errors: failed {failed} · undeliverable {undeliverable} · uncertain {uncertain} | أخطاء outbox: failed {failed} · undeliverable {undeliverable} · uncertain {uncertain} |
+| `admin.health.section_ai` | AI | AI | AI | AI |
+| `admin.health.ai_enabled` | AI: yoqilgan | AI: включён | AI: enabled | AI: مفعّل |
+| `admin.health.ai_disabled` | AI: o‘chirilgan | AI: выключен | AI: disabled | AI: معطّل |
+| `admin.health.chain_version` | Provayderlar zanjiri versiyasi: {version} | Версия цепочки провайдеров: {version} | Provider chain version: {version} | إصدار سلسلة المزوّدين: {version} |
+| `admin.health.providers_active` | Faol provayderlar: {providers} | Активные провайдеры: {providers} | Active providers: {providers} | المزوّدون النشطون: {providers} |
+| `admin.health.providers_none` | Faol provayderlar: yo‘q | Активные провайдеры: нет | Active providers: none | المزوّدون النشطون: لا يوجد |
+| `admin.health.provider_usage` | {provider}: {used}/{limit} so‘rov, qoldi {remaining}, xatolar {failures} | {provider}: {used}/{limit} запросов, осталось {remaining}, ошибок {failures} | {provider}: {used}/{limit} requests, {remaining} left, {failures} errors | {provider}: {used}/{limit} طلبًا، المتبقي {remaining}، الأخطاء {failures} |
+| `admin.health.provider_not_configured` | {provider}: sozlanmagan | {provider}: не настроен | {provider}: not configured | {provider}: غير مهيأ |
+| `admin.health.breakers_none` | Ochiq saqlagichlar: yo‘q | Открытые предохранители: нет | Open circuit breakers: none | قواطع الحماية المفتوحة: لا يوجد |
+| `admin.health.breakers_open` | Ochiq saqlagichlar: {items} | Открытые предохранители: {items} | Open circuit breakers: {items} | قواطع الحماية المفتوحة: {items} |
+| `admin.health.breaker_item` | {provider} — {until} gacha ({reason}) | {provider} до {until} ({reason}) | {provider} until {until} ({reason}) | {provider} حتى {until} ({reason}) |
+| `admin.health.recent_errors_none` | AI bo‘yicha oxirgi xatolar: yo‘q | Последние ошибки AI: нет | Recent AI errors: none | أحدث أخطاء AI: لا يوجد |
+| `admin.health.recent_errors_title` | AI bo‘yicha oxirgi xatolar: | Последние ошибки AI: | Recent AI errors: | أحدث أخطاء AI: |
+| `admin.health.error_item` | • {provider} · {model} · {status} · {code} · {at} | • {provider} · {model} · {status} · {code} · {at} | • {provider} · {model} · {status} · {code} · {at} | • {provider} · {model} · {status} · {code} · {at} |
+| `admin.health.section_limits` | Limitlar | Лимиты | Limits | الحدود |
+| `admin.health.limits_ai` | AI: provayderga sutkasiga {daily} so‘rov · {rpm} so‘rov/daq · taymaut {timeout} ms · mijoz: sutkasiga {customer_daily}, tanaffus {cooldown} s · ogohlantirish {alert} s da bir marta | AI: {daily} запр./сутки на провайдера · {rpm} запр./мин · таймаут {timeout} мс · клиент: {customer_daily}/сутки, пауза {cooldown} с · алерт раз в {alert} с | AI: {daily} requests/day per provider · {rpm} requests/min · timeout {timeout} ms · customer: {customer_daily}/day, cooldown {cooldown} s · alert once per {alert} s | AI: {daily} طلبًا/يوم لكل مزوّد · {rpm} طلبًا/دقيقة · المهلة {timeout} مللي ثانية · العميل: {customer_daily}/يوم، تهدئة {cooldown} ث · تنبيه مرة كل {alert} ث |
+| `admin.health.refresh` | Yangilash | Обновить | Refresh | تحديث |
+
+## 14. Что проверить бизнесу перед запуском
 
 1. Узбекские названия и написание (`Mol go‘shtli`, `Tovuq go‘shtli`, `samsa`/`somса`) — носителем языка.
 2. Арабские формулировки и RTL на iOS/Android/Desktop; не заменять `EGP` и латинские плейсхолдеры.

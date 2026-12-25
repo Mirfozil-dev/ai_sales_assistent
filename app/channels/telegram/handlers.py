@@ -111,6 +111,7 @@ from app.services.ai import (
     AiPendingRequest,
 )
 from app.services.booking import BookingService
+from app.services.health_admin import HealthConfig
 from app.services.support import SupportService
 
 KNOWN_CLIENT_COMMANDS = frozenset(
@@ -173,6 +174,17 @@ def parse_command(text: str | None) -> str | None:
     return name or None
 
 
+def parse_command_argument(text: str | None) -> str | None:
+    """Вернуть аргумент после команды (``/admin health`` → ``health``)."""
+    if not text:
+        return None
+    parts = text.strip().split(maxsplit=1)
+    if len(parts) < 2:
+        return None
+    argument = parts[1].strip().lower()
+    return argument or None
+
+
 class BotHandler:
     def __init__(
         self,
@@ -180,11 +192,14 @@ class BotHandler:
         *,
         clock=utc_now,
         ai_config: AiHandlerConfig | None = None,
+        health_config: HealthConfig | None = None,
     ) -> None:
         self._t = translator
         self._clock = clock
         self._ai_config = ai_config
-        self._admin = AdminHandler(translator, clock=clock)
+        self._admin = AdminHandler(
+            translator, clock=clock, health_config=health_config
+        )
 
     async def handle(
         self,
@@ -291,6 +306,8 @@ class BotHandler:
             if command == "admin" and contact.admin is not None:
                 # Админский чат использует язык администратора и не требует
                 # выбранного клиентского языка.
+                if parse_command_argument(event.text) == "health":
+                    return await self._admin.handle_health_command(session, contact)
                 return await self._admin.handle_command(
                     session, contact, request_id=f"update:{event.update_id}"
                 )
