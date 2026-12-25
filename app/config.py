@@ -186,11 +186,13 @@ class Settings(BaseSettings):
         "ai_total_timeout_ms",
         "ai_customer_daily_limit",
         "ai_alert_window_seconds",
+        "message_retention_days",
+        "conversation_lease_seconds",
     )
     @classmethod
-    def _validate_positive_ai_limit(cls, value: int) -> int:
+    def _validate_positive_limit(cls, value: int) -> int:
         if value < 1:
-            raise ValueError("Лимиты AI должны быть положительными")
+            raise ValueError("Лимиты и сроки хранения должны быть положительными")
         return value
 
     @field_validator("ai_customer_cooldown_seconds")

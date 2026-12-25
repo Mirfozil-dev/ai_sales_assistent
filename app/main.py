@@ -21,6 +21,7 @@ from app.logging_setup import configure_logging
 from app.services.ai import AiService
 from app.services.ai_alerts import make_admin_notifier
 from app.services.health_admin import HealthConfig
+from app.services.maintenance import MaintenanceService
 from app.web import internal, telegram
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,20 @@ def create_app(
                 ai_service=ai_service,
             )
         app.state.webhook_processor = processor
+        # /internal/tick работает только в реальном приложении с Telegram-клиентом:
+        # без него (например, в юнит-тестах канала) эндпоинт остаётся no-op.
+        app.state.maintenance_service = (
+            MaintenanceService(
+                database.session_factory,
+                messaging=telegram_client,
+                retention_days=resolved_settings.message_retention_days,
+                translator=app.state.translator,
+                bootstrap_owner_telegram_id=resolved_settings.bootstrap_owner_telegram_id,
+                default_timezone=resolved_settings.timezone,
+            )
+            if telegram_client is not None
+            else None
+        )
         logger.info("app_started")
         try:
             yield

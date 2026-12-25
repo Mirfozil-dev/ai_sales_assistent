@@ -6,20 +6,16 @@ Telegram-ассистент для продажи самсы и домашнег
 
 ## Статус
 
-Этап 2 (каркас) — начат:
+Реализованы этапы 2–7 и этап 8 в части кода:
 
-- [x] структура репозитория, `pyproject.toml`, `Dockerfile`, `docker-compose.yml`, `render.yaml`, `.env.example`;
-- [x] `app/config.py`: настройки из env, заглушки `replace-with-...`, запрет заглушек в production/staging;
-- [x] FastAPI: `/healthz` (без БД), `/readyz`, `/internal/tick`, `POST /telegram/webhook` с проверкой секрета;
-- [x] канальный слой: `InboundEvent`, `MessagingPort`, нормализация update (сообщения, геолокация, callback), клиент Bot API, клавиатура геолокации;
-- [x] доменные правила и константы: статусы заказа/оплаты, state machine, RBAC, кратность/упаковки, доставка и ручная цена, бизнес-дата;
-- [x] i18n: словари `uz/ru/en/ar` (497 ключей из `docs/11-content-and-translations.md`), плюрализация, fallback, форматтеры, RTL-марки;
-- [x] AI-интерфейс, `DisabledProvider` и цепочка fallback `AIChain` (таймауты, проверка intent/товара/FAQ);
-- [x] Alembic (пустой каркас), `scripts/set_webhook.py`, `scripts/generate_secrets.py`;
-- [x] тесты.
+- [x] FastAPI, webhook с секретом и дедупликацией, outbox, PostgreSQL + Alembic, i18n `uz/ru/en/ar` (498 ключей, RTL);
+- [x] клиентский сценарий: каталог/корзина, inline-календарь, транзакционные брони, доставка с геолокацией и ручной ценой, самовывоз, резюме, заказ, оплата/возврат;
+- [x] AI-слой: согласие и `/privacy`, redaction, FAQ из базы знаний, цепочка Gemini → Cloudflare → OpenRouter с fallback моделей, лимиты, предохранитель, уведомление администраторов о полном отказе AI;
+- [x] админ-чат `/admin`: администраторы, заказы (назначение исполнителя, статусы, оплата), поддержка/human takeover, каталог, доставка, календарь, сок на сегодня, база знаний, `/admin health`;
+- [x] этап 8 (код): `/internal/tick` с идемпотентной уборкой, ретенцией и дневной сводкой; шифрованные бэкапы `scripts/backup.py` и `.github/workflows/backup.yml`; CI; нагрузочные/хаотичные тесты; [инструкция администратора](docs/13-admin-guide.md);
+- [ ] осталось на staging с реальными доступами: реальный бэкап и восстановление, проверка рубильников и паузы при недоступности Render, замеры лимитов, пилот.
 
-Дальше (этап 2): ORM-модели и первая миграция, репозитории, дедупликация `telegram_updates`,
-outbox, `/start` и выбор языка, деплой на Render Free + Neon Free.
+Документация: [docs/README.md](docs/README.md), локальная разработка — [docs/LOCAL_DEV.md](docs/LOCAL_DEV.md), бэкапы/восстановление — [docs/13-admin-guide.md](docs/13-admin-guide.md#8-резервное-копирование-и-восстановление).
 
 ## Быстрый старт (локально)
 
@@ -54,6 +50,14 @@ cp .env.example .env          # впишите TELEGRAM_BOT_TOKEN из BotFather
 .venv/bin/ruff check app tests scripts alembic
 .venv/bin/pytest
 .venv/bin/python scripts/sync_translations.py --check
+```
+
+Шифрованный бэкап и восстановление (нужны `pg_dump`, `pg_restore` и `age`):
+
+```bash
+python scripts/backup.py --out-dir backups          # DATABASE_DIRECT_URL + BACKUP_AGE_RECIPIENT
+python scripts/backup.py --restore backups/<file>.dump.age \
+  --identity ~/age-backup-key.txt --target-url postgresql://user:pass@localhost:5432/samsa_restore
 ```
 
 Локали (`app/i18n/locales/*.json`) генерируются из таблиц перевода в

@@ -49,12 +49,21 @@ async def internal_tick(
     request: Request,
     x_internal_tick_secret: Annotated[str | None, Header(alias="X-Internal-Tick-Secret")] = None,
 ) -> dict[str, Any]:
-    """Идемпотентная уборка (истечение броней, зависшие outbox и т. п.).
+    """Идемпотентная уборка: истечение броней, добор outbox и ретенция.
 
-    Вызывается редко; корректность заказов не зависит от его вызова.
-    На шаге каркаса — заглушка, задачи уборки подключаются вместе с БД.
+    Вызывается редко (вручную или внешним планировщиком); корректность
+    заказов и доставка сообщений не зависят от его вызова.
     """
     settings = request.app.state.settings
     if not _secret_matches(x_internal_tick_secret, settings.internal_tick_secret):
         raise HTTPException(status_code=403, detail="forbidden")
-    return {"ok": True, "actions": []}
+    service = getattr(request.app.state, "maintenance_service", None)
+    if service is None:
+        return {"ok": True, "actions": []}
+    try:
+        report = await service.run_tick()
+    except Exception as exc:
+        # Как и в webhook, не раскрываем наружу детали БД/исключения.
+        logger.error("internal_tick_failed", extra={"error_type": type(exc).__name__})
+        raise HTTPException(status_code=503, detail="temporarily_unavailable") from exc
+    return {"ok": True, "actions": report.actions()}

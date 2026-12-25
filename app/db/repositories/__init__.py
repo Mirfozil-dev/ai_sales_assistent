@@ -7,6 +7,7 @@ from app.db.repositories.conversations import (
     ConversationRepository,
 )
 from app.db.repositories.customers import CustomerRepository
+from app.db.repositories.maintenance import CleanupCounts, MaintenanceRepository
 from app.db.repositories.outbox import OutboxRepository
 from app.db.repositories.telegram_updates import (
     TelegramUpdateRepository,
@@ -16,10 +17,12 @@ from app.db.repositories.telegram_updates import (
 __all__ = [
     "AdminUserRepository",
     "CallbackTokenRepository",
+    "CleanupCounts",
     "ConsumedToken",
     "ConversationMessageRepository",
     "ConversationRepository",
     "CustomerRepository",
+    "MaintenanceRepository",
     "OutboxRepository",
     "TelegramUpdateRepository",
     "UpdateClaim",

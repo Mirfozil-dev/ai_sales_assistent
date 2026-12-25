@@ -42,7 +42,7 @@ def _admin_locale(language_code: str | None) -> str:
     return FALLBACK_LOCALE
 
 
-def _recipients(
+def admin_recipients(
     rows: list[tuple[AdminUser, AdminRole]], bootstrap_owner_telegram_id: int
 ) -> dict[int, str]:
     """Telegram ID → язык: активные Owner/Admin + bootstrap-владелец."""
@@ -75,7 +75,7 @@ def make_admin_notifier(
         providers_text = html.escape(", ".join(providers) or "—", quote=False)
         async with session_factory() as session:
             rows = await AdminUserRepository(session).list_with_roles()
-        recipients = _recipients(rows, bootstrap_owner_telegram_id)
+        recipients = admin_recipients(rows, bootstrap_owner_telegram_id)
         for chat_id, locale in recipients.items():
             text = t.t(locale, "admin.ai_alert.all_open", providers=providers_text)
             keyboard = {
@@ -109,5 +109,6 @@ def make_admin_notifier(
 
 __all__ = [
     "ALL_OPEN_DEDUP_KEY",
+    "admin_recipients",
     "make_admin_notifier",
 ]

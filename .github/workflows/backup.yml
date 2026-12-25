@@ -1,0 +1,54 @@
+name: Encrypted database backup
+
+# Ежедневный шифрованный дамп Neon (custom-формат pg_dump + age).
+# Хранится как приватный артефакт этого репозитория (90 дней: покрывает
+# 14 daily и 8 weekly). Приватный ключ age в GitHub не попадает.
+on:
+  schedule:
+    - cron: "17 2 * * *" # ежедневно 02:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL 17 client and age
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-17 age
+
+      - name: Make encrypted backup
+        env:
+          DATABASE_DIRECT_URL: ${{ secrets.DATABASE_DIRECT_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          python3 scripts/backup.py --out-dir backups --keep-daily 14 --keep-weekly 8
+          (cd backups && sha256sum *.dump.age > SHA256SUMS)
+          ls -l backups
+
+      - name: Upload encrypted backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: samsa-backup-${{ github.run_id }}
+          path: |
+            backups/*.dump.age
+            backups/SHA256SUMS
+          retention-days: 90
+          if-no-files-found: error

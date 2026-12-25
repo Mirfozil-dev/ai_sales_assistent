@@ -495,5 +495,6 @@
   "admin.health.section_limits": "Limitlar",
   "admin.health.limits_ai": "AI: provayderga sutkasiga {daily} so‘rov · {rpm} so‘rov/daq · taymaut {timeout} ms · mijoz: sutkasiga {customer_daily}, tanaffus {cooldown} s · ogohlantirish {alert} s da bir marta",
   "admin.health.refresh": "Yangilash",
-  "admin.ai_alert.all_open": "⚠️ AI vaqtincha mavjud emas: barcha provayderlar saqlagich tomonidan yopilgan ({providers}). Mijozlar buyurtmani tugmalar orqali bera oladi. Batafsil — «Tizim holati» bo‘limida."
+  "admin.ai_alert.all_open": "⚠️ AI vaqtincha mavjud emas: barcha provayderlar saqlagich tomonidan yopilgan ({providers}). Mijozlar buyurtmani tugmalar orqali bera oladi. Batafsil — «Tizim holati» bo‘limida.",
+  "admin.daily_summary.text": "📊 {date} ({tz}) kunlik hisobot · Yangi buyurtmalar: {orders} · Faol bronlar: {bookings} · Outbox xatolari: failed {failed} · undeliverable {undeliverable} · uncertain {uncertain} · Baza: {db_mb} MB / {limit_mb} MB"
 }

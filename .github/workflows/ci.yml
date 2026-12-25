@@ -1,0 +1,39 @@
+name: CI
+
+# Линтер, проверка локалей и тесты (без интеграционных тестов PostgreSQL:
+# они требуют отдельную БД и запускаются локально/на staging).
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff
+        run: ruff check app tests scripts alembic
+
+      - name: Translations are in sync with docs/11
+        run: python scripts/sync_translations.py --check
+
+      - name: Unit tests
+        run: python -m pytest -q

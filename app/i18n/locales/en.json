@@ -495,5 +495,6 @@
   "admin.health.section_limits": "Limits",
   "admin.health.limits_ai": "AI: {daily} requests/day per provider · {rpm} requests/min · timeout {timeout} ms · customer: {customer_daily}/day, cooldown {cooldown} s · alert once per {alert} s",
   "admin.health.refresh": "Refresh",
-  "admin.ai_alert.all_open": "⚠️ AI is temporarily unavailable: all providers are open in the circuit breaker ({providers}). Customers can still order with buttons. Details are in “System health”."
+  "admin.ai_alert.all_open": "⚠️ AI is temporarily unavailable: all providers are open in the circuit breaker ({providers}). Customers can still order with buttons. Details are in “System health”.",
+  "admin.daily_summary.text": "📊 Daily summary for {date} ({tz}) · New orders: {orders} · Active reservations: {bookings} · Outbox errors: failed {failed} · undeliverable {undeliverable} · uncertain {uncertain} · DB: {db_mb} MB of {limit_mb} MB"
 }
