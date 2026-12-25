@@ -64,12 +64,14 @@ from app.channels.telegram.keyboards import (
 )
 from app.channels.telegram.order_cards import (
     DELIVERY_TARGET_BY_SHORT,
+    notify_admin_assigned,
     notify_client_cancelled,
     notify_client_final_terms,
     notify_client_rejected,
     notify_client_status_changed,
     notify_client_terms_updated,
     render_admin_card,
+    render_assign_picker,
 )
 from app.channels.telegram.support_cards import build_ticket_card_text
 from app.channels.telegram.types import (
@@ -171,6 +173,7 @@ from app.services.knowledge_admin import (
 )
 from app.services.order_admin import (
     ORDER_ALREADY_PAID,
+    ORDER_ASSIGNEE_UNAVAILABLE,
     ORDER_DELIVERY_REQUIRES_LOCATION,
     ORDER_EXPIRED,
     ORDER_FORBIDDEN,
@@ -183,6 +186,7 @@ from app.services.order_admin import (
     ORDER_PAID_TOO_EARLY,
     ORDER_QUOTE_REQUIRED,
     ORDER_STALE,
+    TAKEOVER_STATUSES,
     OrderAdminError,
     OrderAdminService,
     parse_delivery_fee,
@@ -209,6 +213,7 @@ ADMIN_ORDER_ACTIONS: frozenset[str] = frozenset(
         "order.reject",
         "order.revise",
         "order.takeover",
+        "order.assign",
         "order.mark_paid",
         "order.refund",
         "order.cancel",
@@ -283,6 +288,7 @@ ORDER_ERROR_KEYS: dict[str, str] = {
     ORDER_NOT_PAID: "admin.order.not_paid",
     ORDER_DELIVERY_REQUIRES_LOCATION: "admin.order.delivery_requires_location",
     ORDER_NOTHING_TO_CHANGE: "admin.order.nothing_to_change",
+    ORDER_ASSIGNEE_UNAVAILABLE: "admin.order.assignee_unavailable",
 }
 SUPPORT_ERROR_KEYS: dict[str, str] = {
     TICKET_NOT_FOUND: "error.stale_button",
@@ -3919,9 +3925,14 @@ class AdminHandler:
                 callback_answer=self._alert(locale, "error.stale_button")
             )
         expected_len = 5 if action == "setff" else 4
-        if action not in {"view", "quote", "delivery", "setff", "note"} or len(
-            parts
-        ) != expected_len:
+        if action not in {
+            "view",
+            "quote",
+            "delivery",
+            "setff",
+            "note",
+            "assign",
+        } or len(parts) != expected_len:
             return HandlerOutcome(
                 callback_answer=self._alert(locale, "error.stale_button")
             )
@@ -3930,6 +3941,10 @@ class AdminHandler:
             action in {"quote", "delivery", "setff"}
             and Permission.ORDERS_OVERRIDE_DELIVERY not in perms
         ):
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "admin.access_denied")
+            )
+        if action == "assign" and Permission.ORDERS_ASSIGN not in perms:
             return HandlerOutcome(
                 callback_answer=self._alert(locale, "admin.access_denied")
             )
@@ -3962,6 +3977,47 @@ class AdminHandler:
                         self._cancel_keyboard(locale, view_callback),
                     )
                 ],
+            )
+        if action == "assign":
+            if order.status not in TAKEOVER_STATUSES:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "error.stale_button")
+                )
+            try:
+                candidates = await service.list_assignees(
+                    actor_admin_id=admin.admin_id
+                )
+            except OrderAdminError as exc:
+                return HandlerOutcome(
+                    callback_answer=self._alert(
+                        locale, self._order_error_key(exc.code)
+                    )
+                )
+            # Себя и текущего исполнителя не предлагаем: «взять себе» —
+            # кнопка «Взять в работу», а переназначить тому же некого.
+            options = [
+                candidate
+                for candidate in candidates
+                if candidate.admin_id != admin.admin_id
+                and candidate.admin_id != order.assigned_admin_id
+            ]
+            if not options:
+                return HandlerOutcome(
+                    callback_answer=self._alert(locale, "admin.order.assign_empty")
+                )
+            text, keyboard = await render_assign_picker(
+                session,
+                self._t,
+                card=card,
+                locale=locale,
+                options=options,
+                conversation_id=contact.conversation_id,
+                customer_id=contact.customer_id,
+                now=self._now(),
+            )
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[Reply(text, keyboard)],
             )
         if order.status is not OrderStatus.PENDING_ADMIN_APPROVAL:
             # После отправки финальных условий изменение — только через «Пересмотреть».
@@ -4351,6 +4407,7 @@ class AdminHandler:
             )
         service = OrderAdminService(session, clock=self._clock)
         outbox_keys: list[str] = []
+        toast: str | None = None
         try:
             if action == "order.approve":
                 order = await service.approve(
@@ -4378,6 +4435,33 @@ class AdminHandler:
                     order_id=order_id,
                     expected_version=expected_version,
                     request_id=request_id,
+                )
+            elif action == "order.assign":
+                assignee_id = self._parse_uuid(payload.get("assignee_admin_id"))
+                if assignee_id is None:
+                    raise OrderAdminError(ORDER_STALE)
+                assignment = await service.assign_order(
+                    actor_admin_id=admin.admin_id,
+                    order_id=order_id,
+                    assignee_admin_id=assignee_id,
+                    expected_version=expected_version,
+                    request_id=request_id,
+                )
+                order = assignment.order
+                if assignment.changed and assignment.assignee.id != admin.admin_id:
+                    outbox_keys = await notify_admin_assigned(
+                        session,
+                        self._t,
+                        order=order,
+                        assignee=assignment.assignee,
+                        role_code=assignment.role_code,
+                        bot_id=event.bot_id,
+                        now=self._now(),
+                    )
+                toast = self._t.t(
+                    locale,
+                    "admin.order.assigned_done",
+                    name=assignment.assignee.display_name,
                 )
             elif action == "order.mark_paid":
                 await service.mark_paid(
@@ -4413,7 +4497,9 @@ class AdminHandler:
             contact,
             admin,
             order_id,
-            callback_answer=CallbackAnswer(),
+            callback_answer=(
+                CallbackAnswer(text=toast) if toast is not None else CallbackAnswer()
+            ),
         )
         outcome.outbox_keys.extend(outbox_keys)
         return outcome

@@ -49,6 +49,7 @@ ORDER_ALREADY_PAID = "order_already_paid"
 ORDER_NOT_PAID = "order_not_paid"
 ORDER_DELIVERY_REQUIRES_LOCATION = "order_delivery_requires_location"
 ORDER_NOTHING_TO_CHANGE = "order_nothing_to_change"
+ORDER_ASSIGNEE_UNAVAILABLE = "order_assignee_unavailable"
 
 REASON_MAX_LENGTH = 500
 NOTE_MAX_LENGTH = 1000
@@ -106,6 +107,25 @@ class OrderCardData:
     zone_code: str | None
     zone_name: str | None
     estimate: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class OrderAssignee:
+    """Активный администратор, которому можно назначить заказ."""
+
+    admin_id: uuid.UUID
+    display_name: str
+    role_code: str
+
+
+@dataclass(frozen=True, slots=True)
+class OrderAssignment:
+    """Результат назначения исполнителя (``changed=False`` — уже назначен)."""
+
+    order: Order
+    assignee: AdminUser
+    role_code: str
+    changed: bool
 
 
 def parse_delivery_fee(raw: str | Decimal) -> Decimal:
@@ -760,6 +780,93 @@ class OrderAdminService:
             actor, "order.take", order, before, request_id=request_id, now=now
         )
         return order
+
+    async def list_assignees(
+        self, *, actor_admin_id: uuid.UUID
+    ) -> list[OrderAssignee]:
+        """Кандидаты в исполнители: активные администраторы с доступом к заказам."""
+        actor = await self._require_actor(actor_admin_id)
+        self._require_perm(actor, Permission.ORDERS_ASSIGN)
+        rows = await AdminUserRepository(self.session).list_with_roles()
+        assignees: list[OrderAssignee] = []
+        for user, role in rows:
+            if not user.is_active:
+                continue
+            perms = permissions_for(role.code)
+            if not (
+                perms
+                & {Permission.ORDERS_VIEW_ALL, Permission.ORDERS_VIEW_ASSIGNED}
+            ):
+                continue
+            assignees.append(
+                OrderAssignee(
+                    admin_id=user.id,
+                    display_name=user.display_name,
+                    role_code=role.code,
+                )
+            )
+        return assignees
+
+    async def assign_order(
+        self,
+        *,
+        actor_admin_id: uuid.UUID,
+        order_id: uuid.UUID,
+        assignee_admin_id: uuid.UUID,
+        expected_version: int | None = None,
+        request_id: str | None = None,
+    ) -> OrderAssignment:
+        """Назначить заказ другому (или тому же) активному администратору."""
+        actor = await self._require_actor(actor_admin_id)
+        self._require_perm(actor, Permission.ORDERS_ASSIGN)
+        row = await AdminUserRepository(self.session).get_with_role(
+            assignee_admin_id
+        )
+        if row is None or not row[0].is_active:
+            raise OrderAdminError(ORDER_ASSIGNEE_UNAVAILABLE)
+        assignee, role = row
+        assignee_perms = permissions_for(role.code)
+        if not (
+            assignee_perms
+            & {Permission.ORDERS_VIEW_ALL, Permission.ORDERS_VIEW_ASSIGNED}
+        ):
+            raise OrderAdminError(ORDER_ASSIGNEE_UNAVAILABLE)
+        now = self._now()
+        order = await self._lock_order(order_id, now)
+        self._check_version(order, expected_version)
+        if order.status not in TAKEOVER_STATUSES:
+            raise OrderAdminError(ORDER_STALE)
+        if order.assigned_admin_id == assignee.id:
+            return OrderAssignment(
+                order=order,
+                assignee=assignee,
+                role_code=role.code,
+                changed=False,
+            )
+        before = order_snapshot(order)
+        order.assigned_admin_id = assignee.id
+        order.claimed_at = now
+        order.version += 1
+        order.updated_at = now
+        await self.session.flush()
+        await self._audit(
+            actor,
+            "order.assign",
+            order,
+            before,
+            request_id=request_id,
+            now=now,
+            after_extra={
+                "assignee_admin_id": str(assignee.id),
+                "assignee_name": assignee.display_name,
+            },
+        )
+        return OrderAssignment(
+            order=order,
+            assignee=assignee,
+            role_code=role.code,
+            changed=True,
+        )
 
     # ---------- Оплата ----------
 

@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from aiogram.types import Update
-from sqlalchemy import select, text, update
+from sqlalchemy import select, text
 
 from app.channels.base import OutboundMessage, SentMessage
 from app.channels.telegram.handlers import BotHandler
@@ -54,7 +54,9 @@ from app.i18n.translator import get_translator
 from app.services.admins import AdminService
 from app.services.order_admin import (
     ORDER_ALREADY_PAID,
+    ORDER_ASSIGNEE_UNAVAILABLE,
     ORDER_EXPIRED,
+    ORDER_FORBIDDEN,
     ORDER_NOT_PAID,
     ORDER_PAID_TOO_EARLY,
     ORDER_STALE,
@@ -564,16 +566,6 @@ def order_audit(
     ]
 
 
-async def assign_order(db: Database, order_id: uuid.UUID, admin_id: uuid.UUID) -> None:
-    async with db.session_factory() as session:
-        await session.execute(
-            update(Order)
-            .where(Order.id == order_id)
-            .values(assigned_admin_id=admin_id)
-        )
-        await session.commit()
-
-
 def alert_text(answers: list[dict[str, Any]]) -> str | None:
     assert len(answers) == 1
     assert answers[0]["show_alert"] is True
@@ -683,6 +675,7 @@ async def test_delivery_quote_approve_and_customer_accept_flow(
     assert t.t("ru", "admin.order.refresh") in labels
     assert t.t("ru", "admin.order.mark_paid") not in labels
     assert t.t("ru", "admin.order.refund") not in labels
+    assert kb[f"adm:order:assign:{order_id}"] == t.t("ru", "admin.order.assign")
     assert kb[f"adm:order:quote:{order_id}"] == t.t("ru", "admin.delivery.set_fee")
     assert kb[f"adm:order:delivery:{order_id}"] == t.t(
         "ru", "admin.order.change_delivery"
@@ -690,6 +683,25 @@ async def test_delivery_quote_approve_and_customer_accept_flow(
     assert kb[f"adm:order:note:{order_id}"] == t.t("ru", "admin.order.note")
     assert kb["adm:orders"] == t.t("ru", "common.back")
     assert kb["adm:menu"] == t.t("ru", "admin.menu.title")
+    assert_callback_limits(card.reply_markup)
+
+    # Экран выбора исполнителя: только другие активные администраторы
+    # (Manager и Operator); себя можно взять кнопкой «Взять в работу».
+    replies, answers = await owner.cb(f"adm:order:assign:{order_id}")
+    assert answers[0]["text"] is None
+    picker = for_chat(replies, OWNER_ID)[-1]
+    assert picker.text == t.t(
+        "ru", "admin.order.assign_title", number=order.public_number
+    )
+    assert_callback_limits(picker.reply_markup)
+    assert set(buttons(picker.reply_markup).values()) == {
+        f"Manager — {t.t('ru', 'admin.role.admin')}",
+        f"Operator — {t.t('ru', 'admin.role.operator')}",
+        t.t("ru", "common.cancel"),
+    }
+    assert buttons(picker.reply_markup)[f"adm:order:view:{order_id}"] == t.t(
+        "ru", "common.cancel"
+    )
 
     # Одобрение без цены доставки заблокировано; токен при этом погашен.
     approve_token = token_of(card.reply_markup, t.t("ru", "admin.order.approve"))
@@ -1280,7 +1292,6 @@ async def test_delivery_change_operator_permissions_and_payments(
     owner_approve_token = token_of(
         taken_card.reply_markup, t.t("ru", "admin.order.approve")
     )
-    version_after_take = order.version
 
     # Operator до назначения не видит заказ и не имеет прав на действия.
     operator_driver = Driver(processor, messaging, OPERATOR_CHAT_ID)
@@ -1297,13 +1308,88 @@ async def test_delivery_change_operator_permissions_and_payments(
         f"adm:order:quote:{order_id}",
         f"adm:order:delivery:{order_id}",
         f"adm:order:note:{order_id}",
+        f"adm:order:assign:{order_id}",
     ):
         replies, answers = await operator_driver.cb(forbidden)
         assert replies == []
         assert alert_text(answers) == t.t("en", "admin.access_denied")
 
-    # Назначаем заказ operator-у (UI назначения другому сотруднику пока нет).
-    await assign_order(clean_db, order_id, operator.id)
+    # Владелец открывает карточку и назначает заказ operator-у через UI.
+    replies, answers = await owner.cb(f"adm:order:view:{order_id}")
+    owner_card = card_of(replies, OWNER_ID)
+    owner_kb = buttons(owner_card.reply_markup)
+    assert owner_kb[f"adm:order:assign:{order_id}"] == t.t(
+        "ru", "admin.order.reassign"
+    )
+    replies, answers = await owner.cb(f"adm:order:assign:{order_id}")
+    assert answers[0]["text"] is None
+    picker = for_chat(replies, OWNER_ID)[-1]
+    assert picker.text == "\n".join(
+        [
+            t.t("ru", "admin.order.assign_title", number=order.public_number),
+            t.t("ru", "admin.order.assigned", name=owner_user.display_name),
+        ]
+    )
+    assert_callback_limits(picker.reply_markup)
+    picker_kb = buttons(picker.reply_markup)
+    operator_label = f"Operator — {t.t('ru', 'admin.role.operator')}"
+    manager_label = f"Manager — {t.t('ru', 'admin.role.admin')}"
+    assert set(picker_kb.values()) == {
+        operator_label,
+        manager_label,
+        t.t("ru", "common.cancel"),
+    }
+    assert picker_kb[f"adm:order:view:{order_id}"] == t.t("ru", "common.cancel")
+    operator_token = token_of(picker.reply_markup, operator_label)
+    manager_token = token_of(picker.reply_markup, manager_label)
+    replies, answers = await owner.cb(f"t:{operator_token}")
+    assert answers[0]["text"] == t.t(
+        "ru", "admin.order.assigned_done", name="Operator"
+    )
+    assert answers[0]["show_alert"] is False
+    order = await get_order(clean_db, order_id)
+    assert order.assigned_admin_id == operator.id
+    assert order.claimed_at == FIXED_NOW
+    order_after_assign = order.version
+    assigned_card = card_of(replies, OWNER_ID)
+    assert t.t("ru", "admin.order.assigned", name="Operator") in assigned_card.text
+    assert t.t("ru", "admin.order.reassign") in buttons(
+        assigned_card.reply_markup
+    ).values()
+    # Назначение подняло версию: кнопки одобрения из старой карточки устарели,
+    # поэтому одобрение дальше идёт по свежему токену из новой карточки.
+    owner_approve_token = token_of(
+        assigned_card.reply_markup, t.t("ru", "admin.order.approve")
+    )
+    # Operator получил уведомление с карточкой заказа на своём языке.
+    operator_notice = for_chat(replies, OPERATOR_CHAT_ID)
+    assert len(operator_notice) == 1
+    assert operator_notice[0].text.startswith(
+        t.t("en", "admin.order.assigned_to_you", number=order.public_number)
+        + "\n\n"
+        + t.t("en", "admin.order.card_title", number=order.public_number)
+    )
+    assert t.t("en", "admin.order.assigned", name="Operator") in operator_notice[0].text
+    assert t.t("en", "admin.order.refresh") in buttons(
+        operator_notice[0].reply_markup
+    ).values()
+    audit = await get_audit(clean_db)
+    assign_audit = order_audit(audit, order_id, "order.assign")
+    assert len(assign_audit) == 1
+    assert assign_audit[0].admin_user_id == owner_id
+    assert assign_audit[0].before is not None and assign_audit[0].after is not None
+    assert assign_audit[0].before["assigned_admin_id"] == str(owner_id)
+    assert assign_audit[0].after["assigned_admin_id"] == str(operator.id)
+    assert assign_audit[0].after["assignee_name"] == "Operator"
+
+    # Второй токен из того же экрана выбора устарел после назначения.
+    replies, answers = await owner.cb(f"t:{manager_token}")
+    assert replies == []
+    assert alert_text(answers) == t.t("ru", "error.stale_button")
+    order = await get_order(clean_db, order_id)
+    assert order.assigned_admin_id == operator.id
+    assert order.version == order_after_assign
+
     replies, answers = await operator_driver.cb("adm:orders")
     list_message = for_chat(replies, OPERATOR_CHAT_ID)[-1]
     assert list_message.text == t.t("en", "admin.order.list_title")
@@ -1324,6 +1410,9 @@ async def test_delivery_change_operator_permissions_and_payments(
         "admin.order.refund",
         "admin.delivery.set_fee",
         "admin.order.change_delivery",
+        "admin.order.assign",
+        "admin.order.reassign",
+        "admin.order.takeover",
     ):
         assert t.t("en", forbidden_label) not in op_labels
     assert op_kb[f"adm:order:note:{order_id}"] == t.t("en", "admin.order.note")
@@ -1336,7 +1425,7 @@ async def test_delivery_change_operator_permissions_and_payments(
     assert alert_text(answers) == t.t("en", "error.stale_button")
     order = await get_order(clean_db, order_id)
     assert order.status is OrderStatus.PENDING_ADMIN_APPROVAL
-    assert order.version == version_after_take
+    assert order.version == order_after_assign
 
     # Владелец одобряет самовывоз, клиент принимает.
     replies, answers = await owner.cb(f"t:{owner_approve_token}")
@@ -1698,3 +1787,109 @@ async def test_payment_rules_stale_version_and_expiry(
     manager = await get_admin(clean_db, ADMIN_CHAT_ID)
     assert manager is not None and manager[1] == RoleCode.ADMIN.value
     assert (await product_ids(clean_db))["samosa_beef"]
+
+
+async def test_assign_order_service_rules_and_empty_picker(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    clock = Clock(FIXED_NOW)
+    processor = build_processor(clean_db, messaging, clock)
+    await seed_day(clean_db, TODAY)
+    owner, owner_id, _ = await owner_driver(clean_db, processor, messaging)
+    _, order_id, _ = await submit_order(
+        clean_db, processor, messaging, CLIENT_BASE + 41, kind="pickup"
+    )
+
+    # Единственный администратор (owner): других исполнителей нет,
+    # себя можно взять кнопкой «Взять в работу».
+    replies, answers = await owner.cb(f"adm:order:assign:{order_id}")
+    assert replies == []
+    assert alert_text(answers) == t.t("ru", "admin.order.assign_empty")
+
+    manager = await create_admin(
+        clean_db,
+        owner_id=owner_id,
+        telegram_user_id=ADMIN_CHAT_ID,
+        name="Manager",
+        role="admin",
+        language="ru",
+    )
+    operator = await create_admin(
+        clean_db,
+        owner_id=owner_id,
+        telegram_user_id=OPERATOR_CHAT_ID,
+        name="Operator",
+        role="operator",
+        language="en",
+    )
+
+    async with clean_db.session_factory() as session:
+        await AdminService(session, clock=clock).set_active(
+            actor_admin_id=owner_id,
+            target_admin_id=manager.id,
+            active=False,
+            request_id="test:deactivate",
+        )
+        await session.commit()
+
+    async with clean_db.session_factory() as session:
+        service = OrderAdminService(session, clock=clock)
+        order = await get_order(clean_db, order_id)
+        # Operator не может назначать (нет orders.assign).
+        with pytest.raises(OrderAdminError) as forbidden:
+            await service.assign_order(
+                actor_admin_id=operator.id,
+                order_id=order_id,
+                assignee_admin_id=operator.id,
+            )
+        assert forbidden.value.code == ORDER_FORBIDDEN
+        # Деактивированный администратор — не исполнитель.
+        with pytest.raises(OrderAdminError) as unavailable:
+            await service.assign_order(
+                actor_admin_id=owner_id,
+                order_id=order_id,
+                assignee_admin_id=manager.id,
+            )
+        assert unavailable.value.code == ORDER_ASSIGNEE_UNAVAILABLE
+        # Активный operator назначается; повторное назначение идемпотентно.
+        first = await service.assign_order(
+            actor_admin_id=owner_id,
+            order_id=order_id,
+            assignee_admin_id=operator.id,
+            expected_version=order.version,
+            request_id="test:assign",
+        )
+        assert first.changed is True
+        assert first.role_code == "operator"
+        version_after = first.order.version
+        second = await service.assign_order(
+            actor_admin_id=owner_id,
+            order_id=order_id,
+            assignee_admin_id=operator.id,
+            expected_version=version_after,
+        )
+        assert second.changed is False
+        assert second.order.version == version_after
+        await session.commit()
+
+    order = await get_order(clean_db, order_id)
+    assert order.assigned_admin_id == operator.id
+    assert order.version == version_after
+    audit = await get_audit(clean_db)
+    assign_audit = order_audit(audit, order_id, "order.assign")
+    assert len(assign_audit) == 1
+    assert assign_audit[0].request_id == "test:assign"
+
+    # В списке кандидатов только активные администраторы с доступом к заказам.
+    async with clean_db.session_factory() as session:
+        service = OrderAdminService(session, clock=clock)
+        options = await service.list_assignees(actor_admin_id=owner_id)
+        assert {(o.admin_id, o.role_code) for o in options} == {
+            (owner_id, "owner"),
+            (operator.id, "operator"),
+        }
+        with pytest.raises(OrderAdminError) as op_list:
+            await service.list_assignees(actor_admin_id=operator.id)
+        assert op_list.value.code == ORDER_FORBIDDEN

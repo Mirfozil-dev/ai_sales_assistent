@@ -287,6 +287,13 @@
 | `admin.order.assigned` | Ishda: {name} | В работе: {name} | Assigned to: {name} | المسؤول: {name} |
 | `admin.order.note` | Izoh | Заметка | Note | ملاحظة |
 | `admin.order.takeover` | Ishga olish | Взять в работу | Take in work | أخذ الطلب |
+| `admin.order.assign` | Ijrochini tayinlash | Назначить исполнителя | Assign executor | تعيين منفذ |
+| `admin.order.reassign` | Ijrochini o‘zgartirish | Изменить исполнителя | Change assignee | تغيير المنفذ |
+| `admin.order.assign_title` | {number} buyurtmasi uchun ijrochini tanlang: | Выберите исполнителя заказа {number}: | Choose an assignee for order {number}: | اختر منفذ الطلب {number}: |
+| `admin.order.assign_empty` | Tayinlash uchun mavjud ijrochilar yo‘q. | Нет доступных исполнителей для назначения. | No assignees are available. | لا يوجد منفذون متاحون للتعيين. |
+| `admin.order.assignee_unavailable` | Ijrochi mavjud emas yoki faolsizlantirilgan. | Исполнитель недоступен или деактивирован. | The assignee is unavailable or deactivated. | المنفذ غير متاح أو معطّل. |
+| `admin.order.assigned_done` | Ijrochi tayinlandi: {name} | Исполнитель назначен: {name} | Assignee set: {name} | تم تعيين المنفذ: {name} |
+| `admin.order.assigned_to_you` | Sizga {number} buyurtmasi tayinlandi. | Вам назначен заказ {number}. | Order {number} has been assigned to you. | تم تعيين الطلب {number} لك. |
 | `admin.order.cancel` | Buyurtmani bekor qilish | Отменить заказ | Cancel order | إلغاء الطلب |
 | `admin.order.refresh` | Yangilash | Обновить | Refresh | تحديث |
 | `admin.order.note_prompt` | Izoh matnini kiriting (1000 belgigacha): | Введите текст заметки (до 1000 символов): | Enter the note text (up to 1000 characters): | أدخل نص الملاحظة (حتى 1000 حرف): |

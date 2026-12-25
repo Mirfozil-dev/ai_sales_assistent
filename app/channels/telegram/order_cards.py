@@ -42,7 +42,12 @@ from app.domain.ordering.statuses import (
 )
 from app.i18n.formatters import format_date, format_money
 from app.i18n.translator import FALLBACK_LOCALE, SUPPORTED_LOCALES, Translator
-from app.services.order_admin import OrderCardData, load_order_card
+from app.services.order_admin import (
+    TAKEOVER_STATUSES,
+    OrderAssignee,
+    OrderCardData,
+    load_order_card,
+)
 
 ADMIN_TOKEN_TTL_SECONDS = 7 * 24 * 3600
 FINAL_TOKEN_FALLBACK_TTL_SECONDS = 2 * 3600
@@ -313,20 +318,22 @@ async def build_admin_card_keyboard(
                 )
             )
 
-    if (
-        Permission.ORDERS_ASSIGN in perms
-        and order.assigned_admin_id != actor_admin_id
-        and order.status
-        in {
-            OrderStatus.PENDING_ADMIN_APPROVAL,
-            OrderStatus.AWAITING_CUSTOMER_ACCEPTANCE,
-            OrderStatus.CONFIRMED,
-            OrderStatus.IN_PREPARATION,
-            OrderStatus.READY,
-            OrderStatus.OUT_FOR_DELIVERY,
-        }
-    ):
-        buttons.append(await token_button("admin.order.takeover", "order.takeover"))
+    if Permission.ORDERS_ASSIGN in perms and order.status in TAKEOVER_STATUSES:
+        buttons.append(
+            {
+                "text": translator.t(
+                    locale,
+                    "admin.order.assign"
+                    if order.assigned_admin_id is None
+                    else "admin.order.reassign",
+                ),
+                "callback_data": f"adm:order:assign:{order_id}",
+            }
+        )
+        if order.assigned_admin_id != actor_admin_id:
+            buttons.append(
+                await token_button("admin.order.takeover", "order.takeover")
+            )
 
     if (
         Permission.ORDERS_OVERRIDE_DELIVERY in perms
@@ -438,6 +445,69 @@ def _advance_label_key(target: OrderStatus, order: Order) -> str:
     if order.fulfillment_type is FulfillmentType.PICKUP:
         return "admin.order.advance.completed_pickup"
     return "admin.order.advance.completed_delivery"
+
+
+async def render_assign_picker(
+    session: AsyncSession,
+    translator: Translator,
+    *,
+    card: OrderCardData,
+    locale: str,
+    options: list[OrderAssignee],
+    conversation_id: uuid.UUID,
+    customer_id: uuid.UUID,
+    now: datetime,
+) -> tuple[str, dict[str, Any]]:
+    """Экран выбора исполнителя: по одноразовому токену на каждого кандидата."""
+    order = card.order
+    lines = [
+        translator.t(
+            locale,
+            "admin.order.assign_title",
+            number=_esc(order.public_number),
+        )
+    ]
+    if card.assigned_admin_name:
+        lines.append(
+            translator.t(
+                locale,
+                "admin.order.assigned",
+                name=_esc(card.assigned_admin_name),
+            )
+        )
+    rows: list[list[dict[str, str]]] = []
+    for option in options:
+        token = await _create_token(
+            session,
+            conversation_id=conversation_id,
+            customer_id=customer_id,
+            action="order.assign",
+            payload={
+                "order_id": str(order.id),
+                "version": order.version,
+                "assignee_admin_id": str(option.admin_id),
+            },
+            ttl_seconds=ADMIN_TOKEN_TTL_SECONDS,
+            now=now,
+        )
+        role_label = translator.t(locale, f"admin.role.{option.role_code}")
+        rows.append(
+            [
+                {
+                    "text": f"{option.display_name} — {role_label}",
+                    "callback_data": f"{CALLBACK_TOKEN_PREFIX}{token}",
+                }
+            ]
+        )
+    rows.append(
+        [
+            {
+                "text": translator.t(locale, "common.cancel"),
+                "callback_data": f"adm:order:view:{order.id}",
+            }
+        ]
+    )
+    return "\n".join(lines), {"inline_keyboard": rows}
 
 
 async def render_admin_card(
@@ -683,6 +753,45 @@ async def notify_admins_new_order(
     return keys
 
 
+async def notify_admin_assigned(
+    session: AsyncSession,
+    translator: Translator,
+    *,
+    order: Order,
+    assignee: AdminUser,
+    role_code: str,
+    bot_id: int,
+    now: datetime,
+) -> list[str]:
+    """Уведомить исполнителя о назначении заказа (карточка на его языке)."""
+    conversation = await admin_conversation(session, admin=assignee, bot_id=bot_id)
+    locale = _admin_locale(assignee)
+    card = await load_order_card(session, order, now=now)
+    prefix = translator.t(
+        locale, "admin.order.assigned_to_you", number=_esc(order.public_number)
+    )
+    text, keyboard = await render_admin_card(
+        session,
+        translator,
+        card=card,
+        actor_admin_id=assignee.id,
+        role_code=role_code,
+        locale=locale,
+        conversation_id=conversation.id,
+        customer_id=conversation.customer_id,
+        now=now,
+        prefix=prefix,
+    )
+    key = f"order:{order.id}:assigned:v{order.version}:admin:{assignee.id}"
+    await OutboxRepository(session).enqueue(
+        conversation_id=conversation.id,
+        dedup_key=key,
+        text=text,
+        reply_markup=keyboard,
+    )
+    return [key]
+
+
 async def notify_client_final_terms(
     session: AsyncSession,
     translator: Translator,
@@ -877,6 +986,7 @@ __all__ = [
     "build_admin_card_text",
     "build_final_terms_keyboard",
     "build_final_terms_text",
+    "notify_admin_assigned",
     "notify_admins_customer_response",
     "notify_admins_new_order",
     "notify_client_cancelled",
@@ -885,4 +995,5 @@ __all__ = [
     "notify_client_status_changed",
     "notify_client_terms_updated",
     "render_admin_card",
+    "render_assign_picker",
 ]
