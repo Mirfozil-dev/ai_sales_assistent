@@ -27,7 +27,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     async with TelegramAPIClient(settings.telegram_bot_token) as client:
         try:
-            if not args.info_only:
+            if not args.info:
                 if is_placeholder(settings.telegram_webhook_secret):
                     print("TELEGRAM_WEBHOOK_SECRET не задан (заглушка).", file=sys.stderr)
                     return 1
