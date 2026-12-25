@@ -260,6 +260,9 @@ SECTION_REQUIREMENTS: dict[str, frozenset[Permission]] = {
 }
 # Управление администраторами — отдельная кнопка только с правом admins.manage.
 ADMINS_SECTION_CALLBACK = "adm:admins:list"
+# Смена собственного языка интерфейса — доступна любой активной роли.
+ADMIN_LANGUAGE_CALLBACK = "adm:language"
+ADMIN_SETLANG_PREFIX = "adm:setlang:"
 
 ERROR_KEYS: dict[str, str] = {
     ADMIN_ALREADY_EXISTS: "admin.admins.already_exists",
@@ -653,6 +656,7 @@ class AdminHandler:
         ]
         if Permission.ADMINS_MANAGE in perms:
             sections.append((ADMINS_SECTION_CALLBACK, "admin.admins"))
+        sections.append((ADMIN_LANGUAGE_CALLBACK, "admin.language"))
         return HandlerOutcome(
             replies=[
                 Reply(
@@ -863,6 +867,10 @@ class AdminHandler:
         if token == ADMIN_MENU_BACK:
             await self._clear_state_save(session, contact)
             return self._as_callback(self._menu_outcome(admin))
+        if token == ADMIN_LANGUAGE_CALLBACK or token.startswith(ADMIN_SETLANG_PREFIX):
+            return await self._language_callback(
+                session, contact, admin, token, request_id=request_id
+            )
         if token == TICKETS_LIST_CALLBACK or token.startswith("adm:ticket:"):
             if Permission.SUPPORT_HANDLE not in perms:
                 return HandlerOutcome(
@@ -961,6 +969,65 @@ class AdminHandler:
     def _as_callback(outcome: HandlerOutcome) -> HandlerOutcome:
         outcome.callback_answer = CallbackAnswer()
         return outcome
+
+    async def _language_callback(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        admin: AdminContext,
+        token: str,
+        *,
+        request_id: str | None = None,
+    ) -> HandlerOutcome:
+        """Выбор языка интерфейса администратора (``adm:language``).
+
+        Любая активная роль может переключить собственный язык (``uz`` первым
+        в списке); после выбора меню сразу перерисовывается на новом языке.
+        """
+        locale = admin.locale
+        if token == ADMIN_LANGUAGE_CALLBACK:
+            await self._clear_state_save(session, contact)
+            options = [
+                (
+                    f"{LANGUAGE_FLAGS[code]} {self._language_label(locale, code)}",
+                    f"{ADMIN_SETLANG_PREFIX}{code}",
+                )
+                for code in LANGUAGE_BUTTON_ORDER
+            ]
+            return HandlerOutcome(
+                callback_answer=CallbackAnswer(),
+                replies=[
+                    Reply(
+                        self._t.t(locale, "admin.admins.language"),
+                        admin_options_keyboard(
+                            self._t,
+                            locale,
+                            options=options,
+                            cancel_callback=ADMIN_MENU_BACK,
+                            columns=2,
+                        ),
+                    )
+                ],
+            )
+        code = token[len(ADMIN_SETLANG_PREFIX) :]
+        if code not in ADMIN_LANGUAGES:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, "error.stale_button")
+            )
+        await self._clear_state_save(session, contact)
+        service = AdminService(session, clock=self._clock)
+        try:
+            record = await service.set_own_language(
+                actor_admin_id=admin.admin_id,
+                language_code=code,
+                request_id=request_id,
+            )
+        except AdminError as exc:
+            return HandlerOutcome(
+                callback_answer=self._alert(locale, self._error_key(exc.code))
+            )
+        updated = replace(admin, language_code=record.user.language_code)
+        return self._as_callback(self._menu_outcome(updated))
 
     async def _admins_callback(
         self,

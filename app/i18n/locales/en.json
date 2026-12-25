@@ -162,6 +162,7 @@
   "admin.knowledge": "Knowledge base",
   "admin.admins": "Administrators",
   "admin.health": "System health",
+  "admin.language": "Language",
   "admin.admins.add": "Add administrator",
   "admin.admins.telegram_id": "Enter Telegram ID",
   "admin.admins.name": "Enter a name",

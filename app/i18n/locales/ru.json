@@ -162,6 +162,7 @@
   "admin.knowledge": "База знаний",
   "admin.admins": "Администраторы",
   "admin.health": "Состояние системы",
+  "admin.language": "Язык",
   "admin.admins.add": "Добавить администратора",
   "admin.admins.telegram_id": "Введите Telegram ID",
   "admin.admins.name": "Введите имя",

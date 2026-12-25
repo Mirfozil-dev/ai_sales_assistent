@@ -162,6 +162,7 @@
   "admin.knowledge": "قاعدة المعرفة",
   "admin.admins": "المسؤولون",
   "admin.health": "حالة النظام",
+  "admin.language": "اللغة",
   "admin.admins.add": "إضافة مسؤول",
   "admin.admins.telegram_id": "أدخل معرف تيليجرام",
   "admin.admins.name": "أدخل الاسم",

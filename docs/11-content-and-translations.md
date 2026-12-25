@@ -226,6 +226,7 @@
 | `admin.knowledge` | Bilimlar bazasi | База знаний | Knowledge base | قاعدة المعرفة |
 | `admin.admins` | Administratorlar | Администраторы | Administrators | المسؤولون |
 | `admin.health` | Tizim holati | Состояние системы | System health | حالة النظام |
+| `admin.language` | Til | Язык | Language | اللغة |
 | `admin.admins.add` | Administrator qo‘shish | Добавить администратора | Add administrator | إضافة مسؤول |
 | `admin.admins.telegram_id` | Telegram ID kiriting | Введите Telegram ID | Enter Telegram ID | أدخل معرف تيليجرام |
 | `admin.admins.name` | Ismni kiriting | Введите имя | Enter a name | أدخل الاسم |
@@ -315,7 +316,7 @@
 | `admin.order.advance.in_preparation` | Tayyorlashni boshlash | Начать приготовление | Start preparation | بدء التحضير |
 | `admin.order.advance.ready` | Buyurtma tayyor | Заказ готов | Order is ready | الطلب جاهز |
 | `admin.order.advance.out_for_delivery` | Yetkazib berishga topshirish | Передать в доставку | Out for delivery | إرسال للتوصيل |
-| `admin.order.advance.completed_pickup` | Buyurtma berildi | Заказ выдан | Order handed over | تم تسليم الطلب |
+| `admin.order.advance.completed_pickup` | Buyurtma topshirildi | Заказ выдан | Order handed over | تم تسليم الطلب |
 | `admin.order.advance.completed_delivery` | Yetkazib berildi | Доставлен | Delivered | تم التوصيل |
 | `admin.order.customer_accepted` | Mijoz {number} buyurtmasini qabul qildi. Holat: {status}. | Клиент принял заказ {number}. Статус: {status}. | The customer accepted order {number}. Status: {status}. | قبل العميل الطلب {number}. الحالة: {status}. |
 | `admin.order.customer_declined` | Mijoz {number} buyurtmasidan voz kechdi. Holat: {status}. | Клиент отказался от заказа {number}. Статус: {status}. | The customer declined order {number}. Status: {status}. | رفض العميل الطلب {number}. الحالة: {status}. |

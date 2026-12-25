@@ -350,6 +350,7 @@ async def test_admin_command_requires_active_admin_and_uses_admin_language(
         "adm:knowledge",
         "adm:health",
         "adm:admins:list",
+        "adm:language",
         "adm:close",
     ]
     owner_row = await get_admin(clean_db, OWNER_ID)
@@ -374,6 +375,76 @@ async def test_admin_command_requires_active_admin_and_uses_admin_language(
     ]
 
 
+async def test_admin_switches_own_language_to_uzbek(clean_db: Database) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    owner, owner_id = await owner_driver(clean_db, messaging)
+    operator_row = await create_admin(
+        clean_db,
+        owner_id=owner_id,
+        telegram_user_id=7111,
+        role="operator",
+        language="ru",
+    )
+    operator = Driver(owner.processor, messaging, 7111)
+
+    # Кнопка «Язык» есть в меню любой активной роли, включая Operator.
+    replies = await operator.text("/admin")
+    assert callbacks(replies[0].reply_markup) == [
+        "adm:orders",
+        "adm:tickets",
+        "adm:language",
+        "adm:close",
+    ]
+    replies, answers = await operator.cb("adm:language")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("ru", "admin.admins.language")
+    assert callbacks(replies[0].reply_markup) == [
+        "adm:setlang:uz",
+        "adm:setlang:ru",
+        "adm:setlang:en",
+        "adm:setlang:ar",
+        "adm:menu",
+    ]
+
+    # Выбор узбекского сразу перерисовывает меню на узбекском и сохраняется.
+    replies, answers = await operator.cb("adm:setlang:uz")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("uz", "admin.menu.title")
+    button_texts = [
+        button["text"]
+        for row in replies[0].reply_markup["inline_keyboard"]
+        for button in row
+    ]
+    assert t.t("uz", "admin.language") in button_texts
+    row = await get_admin(clean_db, 7111)
+    assert row is not None and row[0].language_code == "uz"
+    replies = await operator.text("/admin")
+    assert replies[0].text == t.t("uz", "admin.menu.title")
+
+    audit = await get_audit(clean_db)
+    language_audit = [
+        entry for entry in audit if entry.action == "admin.update_language"
+    ]
+    assert len(language_audit) == 1
+    assert language_audit[0].admin_user_id == operator_row.id
+    assert language_audit[0].before is not None
+    assert language_audit[0].before["language_code"] == "ru"
+    assert language_audit[0].after is not None
+    assert language_audit[0].after["language_code"] == "uz"
+
+    # Неизвестный код языка отклоняется как устаревшая кнопка.
+    replies, answers = await operator.cb("adm:setlang:xx")
+    assert replies == []
+    assert answers[0]["text"] == t.t("uz", "error.stale_button")
+    assert answers[0]["show_alert"] is True
+
+    # Смена своего языка не даёт прав на управление другими администраторами.
+    replies, answers = await operator.cb(f"adm:admins:setlang:{operator_row.id}:ru")
+    assert replies == []
+    assert answers[0]["text"] == t.t("uz", "admin.access_denied")
+
+
 async def test_admin_menu_and_actions_are_filtered_by_role(clean_db: Database) -> None:
     t = get_translator()
     messaging = FakeMessaging()
@@ -395,6 +466,7 @@ async def test_admin_menu_and_actions_are_filtered_by_role(clean_db: Database) -
     admin_callbacks = callbacks(replies[0].reply_markup)
     assert "adm:admins:list" not in admin_callbacks
     assert "adm:orders" in admin_callbacks and "adm:health" in admin_callbacks
+    assert "adm:language" in admin_callbacks
     replies, answers = await admin_driver.cb("adm:admins:list")
     assert replies == []
     assert answers[0]["text"] == t.t("en", "admin.access_denied")
@@ -408,6 +480,7 @@ async def test_admin_menu_and_actions_are_filtered_by_role(clean_db: Database) -
     assert callbacks(replies[0].reply_markup) == [
         "adm:orders",
         "adm:tickets",
+        "adm:language",
         "adm:close",
     ]
     for token in ("adm:catalog", "adm:delivery", "adm:health", "adm:admins:list"):
@@ -572,7 +645,12 @@ async def test_owner_edits_and_deactivates_admin_with_audit(clean_db: Database) 
     assert row is not None and row[0].language_code == "en"
     replies = await target_driver.text("/admin")
     assert replies[0].text == t.t("en", "admin.menu.title")
-    assert callbacks(replies[0].reply_markup) == ["adm:orders", "adm:tickets", "adm:close"]
+    assert callbacks(replies[0].reply_markup) == [
+        "adm:orders",
+        "adm:tickets",
+        "adm:language",
+        "adm:close",
+    ]
 
     # Имя через текстовый ввод.
     replies, answers = await owner.cb(f"adm:admins:name:{target.id}")

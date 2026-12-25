@@ -693,6 +693,7 @@ async def test_config_sections_require_permissions_and_stale_callbacks(
     assert callbacks(replies[0].reply_markup) == [
         "adm:orders",
         "adm:tickets",
+        "adm:language",
         "adm:close",
     ]
 

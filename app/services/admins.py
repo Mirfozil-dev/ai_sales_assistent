@@ -302,3 +302,39 @@ class AdminService:
             request_id=request_id,
         )
         return target
+
+    async def set_own_language(
+        self,
+        *,
+        actor_admin_id: uuid.UUID,
+        language_code: str,
+        request_id: str | None = None,
+    ) -> AdminRecord:
+        """Сменить язык интерфейса самому администратору (любая активная роль).
+
+        В отличие от ``set_language`` (управление администраторами, только
+        Owner), доступно любому активному администратору: Admin/Operator
+        тоже могут переключить свой интерфейс, например на узбекский.
+        """
+        record = await self.repo.get_with_role(actor_admin_id)
+        if record is None or not record[0].is_active:
+            raise AdminError(ADMIN_FORBIDDEN)
+        actor = AdminRecord(user=record[0], role_code=record[1].code)
+        if language_code not in ADMIN_LANGUAGES:
+            raise AdminError(ADMIN_INVALID_LANGUAGE)
+        if language_code == actor.user.language_code:
+            return actor
+
+        before = snapshot(actor.user, actor.role_code)
+        actor.user.language_code = language_code
+        actor.user.updated_at = self._clock()
+        await self.session.flush()
+        await self._audit(
+            actor_id=actor.user.id,
+            action="admin.update_language",
+            target_id=actor.user.id,
+            before=before,
+            after=snapshot(actor.user, actor.role_code),
+            request_id=request_id,
+        )
+        return actor
