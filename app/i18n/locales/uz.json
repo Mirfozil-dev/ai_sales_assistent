@@ -487,5 +487,6 @@
   "admin.health.error_item": "• {provider} · {model} · {status} · {code} · {at}",
   "admin.health.section_limits": "Limitlar",
   "admin.health.limits_ai": "AI: provayderga sutkasiga {daily} so‘rov · {rpm} so‘rov/daq · taymaut {timeout} ms · mijoz: sutkasiga {customer_daily}, tanaffus {cooldown} s · ogohlantirish {alert} s da bir marta",
-  "admin.health.refresh": "Yangilash"
+  "admin.health.refresh": "Yangilash",
+  "admin.ai_alert.all_open": "⚠️ AI vaqtincha mavjud emas: barcha provayderlar saqlagich tomonidan yopilgan ({providers}). Mijozlar buyurtmani tugmalar orqali bera oladi. Batafsil — «Tizim holati» bo‘limida."
 }

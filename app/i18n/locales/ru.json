@@ -487,5 +487,6 @@
   "admin.health.error_item": "• {provider} · {model} · {status} · {code} · {at}",
   "admin.health.section_limits": "Лимиты",
   "admin.health.limits_ai": "AI: {daily} запр./сутки на провайдера · {rpm} запр./мин · таймаут {timeout} мс · клиент: {customer_daily}/сутки, пауза {cooldown} с · алерт раз в {alert} с",
-  "admin.health.refresh": "Обновить"
+  "admin.health.refresh": "Обновить",
+  "admin.ai_alert.all_open": "⚠️ AI временно недоступен: все провайдеры открыты предохранителем ({providers}). Клиенты могут оформить заказ кнопками. Подробности — в разделе «Состояние системы»."
 }

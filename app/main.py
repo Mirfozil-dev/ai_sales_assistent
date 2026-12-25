@@ -19,7 +19,7 @@ from app.db.session import Database
 from app.i18n.translator import get_translator
 from app.logging_setup import configure_logging
 from app.services.ai import AiService
-from app.services.ai_alerts import make_owner_notifier
+from app.services.ai_alerts import make_admin_notifier
 from app.services.health_admin import HealthConfig
 from app.web import internal, telegram
 
@@ -58,7 +58,12 @@ def create_app(
         if webhook_processor is None:
             telegram_client = TelegramAPIClient(resolved_settings.telegram_bot_token)
         notifier = (
-            make_owner_notifier(telegram_client, resolved_settings.bootstrap_owner_telegram_id)
+            make_admin_notifier(
+                database.session_factory,
+                telegram_client,
+                translator=app.state.translator,
+                bootstrap_owner_telegram_id=resolved_settings.bootstrap_owner_telegram_id,
+            )
             if telegram_client is not None
             else None
         )

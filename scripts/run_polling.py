@@ -31,7 +31,7 @@ from app.db.session import Database
 from app.i18n.translator import get_translator
 from app.logging_setup import configure_logging
 from app.services.ai import AiService
-from app.services.ai_alerts import make_owner_notifier
+from app.services.ai_alerts import make_admin_notifier
 from app.services.health_admin import HealthConfig
 
 logger = logging.getLogger("app.polling")
@@ -104,7 +104,12 @@ async def _run(settings: Settings) -> int:
     ai_guard = AiUsageGuard(
         database.session_factory,
         settings,
-        notifier=make_owner_notifier(client, settings.bootstrap_owner_telegram_id),
+        notifier=make_admin_notifier(
+            database.session_factory,
+            client,
+            translator=translator,
+            bootstrap_owner_telegram_id=settings.bootstrap_owner_telegram_id,
+        ),
     )
     ai_chain = build_ai_chain(settings, guard=ai_guard)
     ai_service = AiService(database.session_factory, ai_chain)

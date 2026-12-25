@@ -487,5 +487,6 @@
   "admin.health.error_item": "• {provider} · {model} · {status} · {code} · {at}",
   "admin.health.section_limits": "الحدود",
   "admin.health.limits_ai": "AI: {daily} طلبًا/يوم لكل مزوّد · {rpm} طلبًا/دقيقة · المهلة {timeout} مللي ثانية · العميل: {customer_daily}/يوم، تهدئة {cooldown} ث · تنبيه مرة كل {alert} ث",
-  "admin.health.refresh": "تحديث"
+  "admin.health.refresh": "تحديث",
+  "admin.ai_alert.all_open": "⚠️ الذكاء الاصطناعي غير متاح مؤقتًا: جميع المزوّدين مفتوحون في قاطع الحماية ({providers}). يمكن للعملاء الطلب عبر الأزرار. التفاصيل في «حالة النظام»."
 }
