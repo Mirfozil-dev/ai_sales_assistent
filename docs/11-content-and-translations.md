@@ -457,6 +457,8 @@
 | `admin.calendar.edit_product_limit` | Limit: {product} | Лимит: {product} | Limit: {product} | الحد: {product} |
 | `admin.calendar.edit_deadline` | Qabul muddati | Дедлайн приёма | Order deadline | آخر موعد للطلب |
 | `admin.calendar.edit_note` | Izoh | Заметка | Note | ملاحظة |
+| `admin.calendar.open` | Sanani ochish | Открыть дату | Open date | فتح التاريخ |
+| `admin.calendar.close` | Sanani yopish | Закрыть дату | Close date | إغلاق التاريخ |
 | `admin.calendar.bulk_button` | Butun oyni ochish | Открыть весь месяц | Open the whole month | فتح الشهر كله |
 | `admin.calendar.prompt_max_orders` | {date} sanasi uchun kunlik buyurtmalar limitini kiriting (0 dan boshlab butun son): | Введите дневной лимит заказов на {date} (целое число от 0): | Enter the daily order limit for {date} (integer from 0): | أدخل الحد اليومي للطلبات لتاريخ {date} (عدد صحيح من 0): |
 | `admin.calendar.prompt_product_limit` | {date} sanasi uchun «{product}» limitini kiriting (0 dan boshlab butun son; samsa donada, sharbat litrda) yoki limitni olib tashlash uchun «-»: | Введите лимит для «{product}» на {date} (целое число от 0; для самсы в штуках, для сока в литрах) или «-», чтобы снять лимит: | Enter the limit for “{product}” on {date} (integer from 0; samosa in pieces, juice in litres) or “-” to remove the limit: | أدخل حد «{product}» لتاريخ {date} (عدد صحيح من 0؛ السمبوسة بالقطعة والعصير باللتر) أو «-» لإزالة الحد: |

@@ -383,6 +383,8 @@
   "admin.calendar.edit_product_limit": "Limit: {product}",
   "admin.calendar.edit_deadline": "Order deadline",
   "admin.calendar.edit_note": "Note",
+  "admin.calendar.open": "Open date",
+  "admin.calendar.close": "Close date",
   "admin.calendar.bulk_button": "Open the whole month",
   "admin.calendar.prompt_max_orders": "Enter the daily order limit for {date} (integer from 0):",
   "admin.calendar.prompt_product_limit": "Enter the limit for “{product}” on {date} (integer from 0; samosa in pieces, juice in litres) or “-” to remove the limit:",

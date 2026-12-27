@@ -383,6 +383,8 @@
   "admin.calendar.edit_product_limit": "الحد: {product}",
   "admin.calendar.edit_deadline": "آخر موعد للطلب",
   "admin.calendar.edit_note": "ملاحظة",
+  "admin.calendar.open": "فتح التاريخ",
+  "admin.calendar.close": "إغلاق التاريخ",
   "admin.calendar.bulk_button": "فتح الشهر كله",
   "admin.calendar.prompt_max_orders": "أدخل الحد اليومي للطلبات لتاريخ {date} (عدد صحيح من 0):",
   "admin.calendar.prompt_product_limit": "أدخل حد «{product}» لتاريخ {date} (عدد صحيح من 0؛ السمبوسة بالقطعة والعصير باللتر) أو «-» لإزالة الحد:",

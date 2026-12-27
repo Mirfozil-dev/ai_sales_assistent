@@ -383,6 +383,8 @@
   "admin.calendar.edit_product_limit": "Limit: {product}",
   "admin.calendar.edit_deadline": "Qabul muddati",
   "admin.calendar.edit_note": "Izoh",
+  "admin.calendar.open": "Sanani ochish",
+  "admin.calendar.close": "Sanani yopish",
   "admin.calendar.bulk_button": "Butun oyni ochish",
   "admin.calendar.prompt_max_orders": "{date} sanasi uchun kunlik buyurtmalar limitini kiriting (0 dan boshlab butun son):",
   "admin.calendar.prompt_product_limit": "{date} sanasi uchun «{product}» limitini kiriting (0 dan boshlab butun son; samsa donada, sharbat litrda) yoki limitni olib tashlash uchun «-»:",

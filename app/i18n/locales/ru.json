@@ -383,6 +383,8 @@
   "admin.calendar.edit_product_limit": "Лимит: {product}",
   "admin.calendar.edit_deadline": "Дедлайн приёма",
   "admin.calendar.edit_note": "Заметка",
+  "admin.calendar.open": "Открыть дату",
+  "admin.calendar.close": "Закрыть дату",
   "admin.calendar.bulk_button": "Открыть весь месяц",
   "admin.calendar.prompt_max_orders": "Введите дневной лимит заказов на {date} (целое число от 0):",
   "admin.calendar.prompt_product_limit": "Введите лимит для «{product}» на {date} (целое число от 0; для самсы в штуках, для сока в литрах) или «-», чтобы снять лимит:",

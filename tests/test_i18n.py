@@ -34,7 +34,7 @@ def test_catalogs_have_same_keys_and_no_validation_errors() -> None:
     assert tuple(catalogs) == SUPPORTED_LOCALES
     assert validate_catalogs(catalogs) == []
     sizes = {len(catalog) for catalog in catalogs.values()}
-    assert sizes == {499}
+    assert sizes == {501}
 
 
 def test_catalog_keys_match_docs_table() -> None:
@@ -45,6 +45,27 @@ def test_catalog_keys_match_docs_table() -> None:
         if line.startswith("| `")
     }
     assert doc_keys == set(load_catalogs()["ru"])
+
+
+def test_admin_calendar_date_keyboard_labels_are_translated() -> None:
+    from app.channels.telegram.keyboards import admin_calendar_date_keyboard
+
+    translator = get_translator()
+    skus = ["samosa_beef", "samosa_chicken", "tomato_juice_1l"]
+    for locale in SUPPORTED_LOCALES:
+        for is_open in (False, True):
+            keyboard = admin_calendar_date_keyboard(
+                translator,
+                locale,
+                day=date(2026, 12, 28),
+                is_open=is_open,
+                product_skus=skus,
+            )
+            texts = [button["text"] for row in keyboard["inline_keyboard"] for button in row]
+            assert all(text.strip() and not text.startswith("admin.") for text in texts), texts
+            expected_key = "admin.calendar.close" if is_open else "admin.calendar.open"
+            assert translator.t(locale, expected_key) in texts
+            assert translator.t(locale, expected_key) != expected_key
 
 
 def test_basic_translations_and_interpolation() -> None:
