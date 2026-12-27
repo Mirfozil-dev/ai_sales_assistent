@@ -201,7 +201,7 @@ openssl rand -hex 32
 | TTL брони: 30 мин на черновик, 24 ч на проверку, 2 ч на подтверждение клиента | Отдельной кнопки в меню пока нет: `business_settings.reservation_hold_minutes` / `admin_review_hours` / `accept_hours` (значения по умолчанию) | Владелец |
 | Наличие и количество сока на сегодня | `/admin` → «Сок на сегодня» | Owner/Admin |
 | Telegram ID админов/операторов | `/admin` → «Администраторы» → «Добавить администратора» | Owner |
-| FAQ, описания товаров | `/admin` → «База знаний» / «Каталог» → «Переводы»; контакт для удаления данных по `/privacy` пока задаётся в тексте `privacy.text` в локалях | Owner/Admin |
+| FAQ, описания товаров | Стартовый набор из 22 проверенных FAQ на 4 языках уже загружен в Neon скриптом `scripts/seed_knowledge.py` (см. [11](11-content-and-translations.md#стартовый-набор-faq-seed)); правки — `/admin` → «База знаний» / «Каталог» → «Переводы»; контакт для удаления данных по `/privacy` пока задаётся в тексте `privacy.text` в локалях | Owner/Admin |
 | Проверка и правка черновиков переводов | В коде: `app/i18n/locales/{uz,ru,en,ar}.json` — см. [11](11-content-and-translations.md) | Исполнитель + бизнес |
 | Фото товаров | Загружаются позже (`image_file_id` Telegram) | Бизнес |
 
@@ -215,7 +215,7 @@ openssl rand -hex 32
 6. Создать аккаунт Render, Web Service (Docker, Free, Frankfurt, health check `/healthz`) (раздел 5).
 7. Получить ключ Gemini и минимум один резерв — OpenRouter (раздел 7.3) или Cloudflare Workers AI (раздел 7.2); Groq опционален.
 8. Заполнить Environment в Render по таблице раздела 8 (или отдать значения в менеджер паролей тому, кто деплоит).
-9. После деплоя выполнить миграции и `scripts/set_webhook.py`, проверить `/healthz` и `getWebhookInfo`.
+9. После деплоя выполнить миграции, `scripts/seed_knowledge.py` (наполняет базу знаний 22 проверенными FAQ; подключение к Neon — через `--env-file`, `--database-url` или `DATABASE_DIRECT_URL` в окружении; повторный запуск безопасен) и `scripts/set_webhook.py`, проверить `/healthz` и `getWebhookInfo`.
 10. Владелец запускает бота, добавляет администраторов и заполняет бизнес-данные из раздела 9.
 11. Бэкапы: сгенерировать ключ `age` (`age-keygen -o ~/age-backup-key.txt`), приватный ключ сохранить офлайн у владельца; в GitHub → Settings → Secrets and variables → Actions добавить `DATABASE_DIRECT_URL` (direct URL Neon) и `BACKUP_AGE_RECIPIENT` (публичный ключ `age1...`); запустить workflow `Encrypted database backup` вручную и проверить восстановление дампа в локальный PostgreSQL по [13](13-admin-guide.md#8-резервное-копирование-и-восстановление).
 12. Настроить еженедельную проверку лимитов Render/Neon/AI и `/admin health`; провести пилот по чек-листу [13](13-admin-guide.md#9-пилот-чек-лист-владельца).
