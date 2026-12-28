@@ -11,7 +11,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -54,12 +54,20 @@ class AiPendingRequest:
     conversation_id: uuid.UUID
 
 
+# Допустимые способы получения, которые AI может вернуть в extraction.
+# Значение не является источником истины: backend сам проверяет его и
+# строит сценарий (самовывоз сразу ведёт к телефону и предпросмотру заказа).
+AI_FULFILLMENT_MODES: frozenset[str] = frozenset({"delivery", "pickup"})
+
+
 @dataclass(frozen=True, slots=True)
 class AiDecision:
     kind: str
     product_id: str | None = None
     quantity: int | None = None
     knowledge_entry_id: str | None = None
+    fulfillment_mode: str | None = None
+    requested_date: date | None = None
 
 
 class AiService:
@@ -142,10 +150,17 @@ class AiService:
         if intent == "cart_add":
             if extraction.product_id is None:
                 return AiDecision(kind=DECISION_NOT_UNDERSTOOD)
+            fulfillment_mode = (
+                extraction.fulfillment_mode
+                if extraction.fulfillment_mode in AI_FULFILLMENT_MODES
+                else None
+            )
             return AiDecision(
                 kind=DECISION_CART_ADD,
                 product_id=extraction.product_id,
                 quantity=extraction.quantity,
+                fulfillment_mode=fulfillment_mode,
+                requested_date=extraction.requested_date,
             )
         if intent == "faq":
             if not snippets:

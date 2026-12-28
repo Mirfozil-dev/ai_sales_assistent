@@ -11,7 +11,8 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -34,16 +35,26 @@ from app.channels.telegram.keyboards import main_reply_keyboard
 from app.channels.telegram.webhook import WebhookProcessor
 from app.config import Settings
 from app.db.models.ai import AiInteraction, AiRuntimeState, AiUsageDaily
+from app.db.models.calendar import DailyCapacity, PreorderCalendar
 from app.db.models.catalog import KnowledgeEntry, KnowledgeTranslation, Product
 from app.db.models.conversations import Conversation
 from app.db.models.customers import CustomerConsent
+from app.db.models.ordering import Order
+from app.db.repositories.orders import OrderRepository
 from app.db.session import Database
 from app.domain.conversations.states import FlowState, HandlingMode
+from app.domain.ordering.statuses import (
+    FulfillmentMode,
+    FulfillmentType,
+    OrderStatus,
+)
 from app.i18n.translator import get_translator
 from app.services.ai import AiService
 
 TEST_BOT_ID = 123456789
 FIXED_NOW = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
+TODAY = date(2026, 12, 24)
+TOMORROW = date(2026, 12, 25)
 
 TABLES_TO_TRUNCATE = (
     "ai_interactions",
@@ -166,6 +177,37 @@ def location_update(
     }
 
 
+def contact_update(
+    update_id: int,
+    *,
+    phone_number: str,
+    first_name: str = "Test",
+    user_id: int | None = None,
+    chat_id: int = 8001,
+    message_id: int = 10,
+    username: str = "tester",
+) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": message_id,
+            "date": 1766500000,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {
+                "id": chat_id,
+                "is_bot": False,
+                "first_name": "Test",
+                "username": username,
+            },
+            "contact": {
+                "phone_number": phone_number,
+                "first_name": first_name,
+                "user_id": chat_id if user_id is None else user_id,
+            },
+        },
+    }
+
+
 def callback_update(
     update_id: int,
     *,
@@ -240,6 +282,29 @@ class Driver:
                     self._next_update(),
                     latitude=latitude,
                     longitude=longitude,
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                )
+            )
+        )
+        return self.messaging.sent[before:]
+
+    async def contact(
+        self,
+        phone_number: str,
+        *,
+        first_name: str = "Test",
+        user_id: int | None = None,
+    ) -> list[OutboundMessage]:
+        self.message_id += 1
+        before = len(self.messaging.sent)
+        await self.processor.process(
+            Update.model_validate(
+                contact_update(
+                    self._next_update(),
+                    phone_number=phone_number,
+                    first_name=first_name,
+                    user_id=user_id,
                     chat_id=self.chat_id,
                     message_id=self.message_id,
                 )
@@ -414,6 +479,16 @@ async def get_conversation(db: Database, chat_id: int) -> Conversation:
                 select(Conversation).where(Conversation.external_chat_id == chat_id)
             )
         ).scalar_one()
+
+
+async def seed_day(db: Database, day: date, *, max_orders: int = 10) -> None:
+    async with db.session_factory() as session:
+        session.add(PreorderCalendar(date=day, is_enabled=True))
+        await session.flush()
+        session.add(
+            DailyCapacity(date=day, max_orders=max_orders, is_closed=False)
+        )
+        await session.commit()
 
 
 async def seed_knowledge(
@@ -954,6 +1029,162 @@ async def test_ai_cart_add_offers_backend_priced_options_and_waits_for_confirmat
     assert "220.00" not in payload_text and "330.00" not in payload_text
     assert "tester" not in payload_text and str(chat_id) not in payload_text
     assert "Test" not in payload_text
+
+
+async def test_ai_free_text_pickup_goes_to_phone_review_and_submits(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    ids = await product_ids(clean_db)
+    await seed_day(clean_db, TODAY)
+    provider = RecordingProvider(
+        extraction=ExtractionResult(
+            intent="cart_add",
+            confidence=0.93,
+            product_id=str(ids["samosa_chicken"]),
+            quantity=2,
+            fulfillment_mode="pickup",
+            language="ru",
+        )
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8009
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("ru")
+
+    # «Хочу 2 самсы с курицей самовывоз» → сразу заказ на самовывоз и шаг телефона.
+    replies = await driver.text("хочу 2 самсы с курицей самовывоз")
+    assert len(replies) == 1
+    assert replies[0].text == t.t("ru", "contact.ask")
+    assert replies[0].reply_markup == {
+        "keyboard": [
+            [{"text": t.t("ru", "contact.button"), "request_contact": True}]
+        ],
+        "one_time_keyboard": True,
+        "resize_keyboard": True,
+    }
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    assert conversation.context["fulfillment_type"] == "pickup"
+    assert conversation.context["selected_date"] == TODAY.isoformat()
+    assert conversation.context["cart_items"] == [
+        {"product_id": str(ids["samosa_chicken"]), "units": 1}
+    ]
+    order_id = uuid.UUID(str(conversation.context["draft_order_id"]))
+    async with clean_db.session_factory() as session:
+        order = await OrderRepository(session).get(order_id)
+        assert order is not None
+        items = await OrderRepository(session).get_items(order_id)
+    assert order.status is OrderStatus.DRAFT
+    assert order.fulfillment_type is FulfillmentType.PICKUP
+    assert order.scheduled_date == TODAY
+    assert order.subtotal == Decimal("85.00")
+    assert order.total == Decimal("85.00")
+    assert order.contact_phone is None
+    # 2 штуки самсы = 1 упаковка (4 шт.), не 2 штуки в обход кратности.
+    assert [
+        (item.fulfillment_mode, item.units, item.qty_pieces) for item in items
+    ] == [(FulfillmentMode.PREORDER, 1, 4)]
+
+    # Телефон и Telegram сохраняются, сразу открывается предпросмотр заказа.
+    replies = await driver.contact("+201001234567")
+    assert len(replies) == 2
+    assert replies[0].text == t.t("ru", "common.done")
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
+    review = replies[1]
+    assert t.t("ru", "review.title") in review.text
+    assert "Самса с курицей" in review.text
+    assert t.t("ru", "fulfillment.pickup") in review.text
+    assert t.t("ru", "review.phone", phone="+201001234567") in review.text
+    assert t.t("ru", "review.telegram", telegram="@tester") in review.text
+    assert callbacks(review.reply_markup) == [
+        "review:submit",
+        "review:edit",
+        "flow:cancel",
+    ]
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.REVIEWING_DRAFT
+
+    replies, answers = await driver.cb("review:submit")
+    assert answers[0]["text"] is None
+    assert [reply.text for reply in replies] == [t.t("ru", "review.sent")]
+    async with clean_db.session_factory() as session:
+        submitted = await OrderRepository(session).get(order_id)
+        assert submitted is not None
+    assert submitted.status is OrderStatus.PENDING_ADMIN_APPROVAL
+    assert submitted.fulfillment_type is FulfillmentType.PICKUP
+    assert submitted.contact_phone == "+201001234567"
+    assert submitted.contact_telegram_user_id == chat_id
+    assert submitted.contact_telegram_username == "tester"
+    assert submitted.contact_telegram_first_name == "Test"
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.AWAITING_ADMIN_APPROVAL
+
+
+async def test_ai_pickup_uses_requested_date_and_reports_unavailable_without_draft(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    ids = await product_ids(clean_db)
+    await seed_day(clean_db, TODAY)
+    await seed_day(clean_db, TOMORROW)
+    provider = RecordingProvider(
+        extraction=ExtractionResult(
+            intent="cart_add",
+            confidence=0.9,
+            product_id=str(ids["tomato_juice_1l"]),
+            quantity=3,
+            fulfillment_mode="pickup",
+            requested_date=TOMORROW,
+        )
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8010
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+
+    # Явная дата из фразы уважается, сок без упаковки — 3 единицы.
+    replies = await driver.text("3 juices tomorrow pickup")
+    assert replies[0].text == t.t("en", "contact.ask")
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    assert conversation.context["selected_date"] == TOMORROW.isoformat()
+    assert conversation.context["cart_items"] == [
+        {"product_id": str(ids["tomato_juice_1l"]), "units": 3}
+    ]
+    order_id = uuid.UUID(str(conversation.context["draft_order_id"]))
+    async with clean_db.session_factory() as session:
+        order = await OrderRepository(session).get(order_id)
+        assert order is not None
+        items = await OrderRepository(session).get_items(order_id)
+    assert order.scheduled_date == TOMORROW
+    assert order.subtotal == Decimal("255.00")
+    assert [(item.units, item.qty_pieces) for item in items] == [(3, 3)]
+
+    # Недоступная дата: локализованное пояснение, черновик не создаётся.
+    provider.extraction = ExtractionResult(
+        intent="cart_add",
+        confidence=0.9,
+        product_id=str(ids["samosa_beef"]),
+        quantity=4,
+        fulfillment_mode="pickup",
+        requested_date=date(2026, 12, 28),
+    )
+    chat_id2 = 8011
+    driver2 = Driver(processor, messaging, chat_id2, start_update_id=11_000)
+    await driver2.onboard("en")
+    replies = await driver2.text("4 beef samosas pickup on december 28")
+    assert len(replies) == 1
+    assert replies[0].text == t.t("en", "calendar.unavailable")
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
+    conversation2 = await get_conversation(clean_db, chat_id2)
+    assert conversation2.flow_state is FlowState.IDLE
+    assert "draft_order_id" not in conversation2.context
+    async with clean_db.session_factory() as session:
+        orders = list((await session.execute(select(Order))).scalars().all())
+    assert [o.id for o in orders] == [order_id]
 
 
 async def test_ai_faq_returns_db_translation_and_filters_price_entries(

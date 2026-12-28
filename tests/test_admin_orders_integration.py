@@ -31,6 +31,7 @@ from app.db.models.admins import AdminAuditLog, AdminUser
 from app.db.models.calendar import DailyCapacity, PreorderCalendar
 from app.db.models.catalog import Product
 from app.db.models.conversations import Conversation
+from app.db.models.customers import Customer
 from app.db.models.ordering import (
     Order,
     OrderNote,
@@ -199,6 +200,37 @@ def location_update(
     }
 
 
+def contact_update(
+    update_id: int,
+    *,
+    phone_number: str,
+    first_name: str = "Test",
+    user_id: int | None = None,
+    chat_id: int,
+    message_id: int = 10,
+    username: str = "tester",
+) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": message_id,
+            "date": 1766500000,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {
+                "id": chat_id,
+                "is_bot": False,
+                "first_name": "Test",
+                "username": username,
+            },
+            "contact": {
+                "phone_number": phone_number,
+                "first_name": first_name,
+                "user_id": chat_id if user_id is None else user_id,
+            },
+        },
+    }
+
+
 def callback_update(
     update_id: int,
     *,
@@ -274,6 +306,29 @@ class Driver:
                     latitude=latitude,
                     longitude=longitude,
                     accuracy=accuracy,
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                )
+            )
+        )
+        return self.messaging.sent[before:]
+
+    async def contact(
+        self,
+        phone_number: str,
+        *,
+        first_name: str = "Test",
+        user_id: int | None = None,
+    ) -> list[OutboundMessage]:
+        self.message_id += 1
+        before = len(self.messaging.sent)
+        await self.processor.process(
+            Update.model_validate(
+                contact_update(
+                    self._next_update(),
+                    phone_number=phone_number,
+                    first_name=first_name,
+                    user_id=user_id,
                     chat_id=self.chat_id,
                     message_id=self.message_id,
                 )
@@ -476,6 +531,8 @@ async def submit_order(
         await driver.location(30.0131, 31.3547, accuracy=12.5)
     else:
         await driver.cb("ff:pickup")
+    contact_replies = await driver.contact("+201001234567")
+    assert get_translator().t(lang, "review.title") in contact_replies[-1].text
     conversation = await get_conversation(db, chat_id)
     order_id = uuid.UUID(str(conversation.context["draft_order_id"]))
     replies, answers = await driver.cb("review:submit")
@@ -652,6 +709,52 @@ async def test_delivery_quote_approve_and_customer_accept_flow(
     assert t.t("ru", "admin.order.location") in card.text
     assert "https://maps.google.com/?q=30.013100,31.354700" in card.text
     assert t.t("ru", "admin.order.open_map") in card.text
+    # Контакты клиента: телефон для связи и Telegram со ссылкой на профиль.
+    assert t.t("ru", "admin.order.contact") in card.text
+    assert t.t("ru", "admin.order.phone", phone="+201001234567") in card.text
+    telegram_link = '<a href="https://t.me/tester">@tester</a> (Test)'
+    assert (
+        t.t("ru", "admin.order.telegram", telegram=telegram_link) in card.text
+    )
+
+    # Legacy-заказ без снимка контакта: Telegram берётся из customers.
+    async with clean_db.session_factory() as session:
+        legacy = await OrderRepository(session).get_for_update(order_id)
+        assert legacy is not None
+        legacy.contact_telegram_user_id = None
+        legacy.contact_telegram_username = None
+        legacy.contact_telegram_first_name = None
+        await session.commit()
+    replies, answers = await owner.cb(f"adm:order:view:{order_id}")
+    legacy_card = card_of(replies, OWNER_ID)
+    assert t.t("ru", "admin.order.contact") in legacy_card.text
+    assert (
+        t.t("ru", "admin.order.telegram", telegram=telegram_link)
+        in legacy_card.text
+    )
+
+    # Без username показывается Telegram ID (из снимка или из customers).
+    async with clean_db.session_factory() as session:
+        customer = (
+            await session.execute(
+                select(Customer).where(Customer.telegram_user_id == client_chat)
+            )
+        ).scalar_one()
+        customer.username = None
+        await session.commit()
+    replies, answers = await owner.cb(f"adm:order:view:{order_id}")
+    id_card = card_of(replies, OWNER_ID)
+    assert (
+        t.t("ru", "contact.telegram_id", id=str(client_chat)) in id_card.text
+    )
+    async with clean_db.session_factory() as session:
+        customer = (
+            await session.execute(
+                select(Customer).where(Customer.telegram_user_id == client_chat)
+            )
+        ).scalar_one()
+        customer.username = "tester"
+        await session.commit()
     assert t.t(
         "ru",
         "admin.order.estimate",

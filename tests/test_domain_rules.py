@@ -357,6 +357,7 @@ def test_flow_states_match_documentation() -> None:
         "choosing_date",
         "choosing_fulfillment",
         "entering_location",
+        "entering_phone",
         "reviewing_draft",
         "awaiting_admin_approval",
         "awaiting_customer_acceptance",

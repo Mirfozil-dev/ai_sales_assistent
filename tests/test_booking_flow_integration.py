@@ -34,6 +34,7 @@ from app.db.models.catalog import Product
 from app.db.models.conversations import Conversation
 from app.db.models.customers import Customer
 from app.db.models.ordering import Order, OrderItem, OrderStatusHistory
+from app.db.repositories.conversations import ConversationRepository
 from app.db.repositories.orders import OrderRepository
 from app.db.session import Database
 from app.domain.conversations.states import FlowState
@@ -47,6 +48,8 @@ from app.domain.ordering.errors import (
     LOCATION_REQUIRED,
     MULTIPLE_OF_4,
     ORDERS_PAUSED,
+    PHONE_INVALID,
+    PHONE_REQUIRED,
     PRODUCT_UNAVAILABLE,
     OrderFlowError,
 )
@@ -196,6 +199,37 @@ def location_update(
     }
 
 
+def contact_update(
+    update_id: int,
+    *,
+    phone_number: str,
+    first_name: str = "Test",
+    user_id: int | None = None,
+    chat_id: int = 5001,
+    message_id: int = 10,
+    username: str = "tester",
+) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": message_id,
+            "date": 1766500000,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {
+                "id": chat_id,
+                "is_bot": False,
+                "first_name": "Test",
+                "username": username,
+            },
+            "contact": {
+                "phone_number": phone_number,
+                "first_name": first_name,
+                "user_id": chat_id if user_id is None else user_id,
+            },
+        },
+    }
+
+
 def callback_update(
     update_id: int,
     *,
@@ -290,6 +324,29 @@ class Driver:
                     latitude=latitude,
                     longitude=longitude,
                     accuracy=accuracy,
+                    chat_id=self.chat_id,
+                    message_id=self.message_id,
+                )
+            )
+        )
+        return self.messaging.sent[before:]
+
+    async def contact(
+        self,
+        phone_number: str,
+        *,
+        first_name: str = "Test",
+        user_id: int | None = None,
+    ) -> list[OutboundMessage]:
+        self.message_id += 1
+        before = len(self.messaging.sent)
+        await self.processor.process(
+            Update.model_validate(
+                contact_update(
+                    self._next_update(),
+                    phone_number=phone_number,
+                    first_name=first_name,
+                    user_id=user_id,
                     chat_id=self.chat_id,
                     message_id=self.message_id,
                 )
@@ -638,20 +695,56 @@ async def test_pickup_flow_samosa_cart_calendar_draft_review_submit(
     ]
     assert history[0].actor_type is ActorType.CUSTOMER
 
-    # Самовывоз: сразу резюме, без шага геолокации.
+    # Самовывоз: без геолокации, но сначала обязательный телефон.
     replies, answers = await driver.cb("ff:pickup")
     assert answers[0]["text"] is None
     assert len(replies) == 1
-    review = replies[0].text
+    assert replies[0].text == t.t("en", "contact.ask")
+    assert replies[0].reply_markup == {
+        "keyboard": [[{"text": t.t("en", "contact.button"), "request_contact": True}]],
+        "one_time_keyboard": True,
+        "resize_keyboard": True,
+    }
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    assert conversation.context["fulfillment_type"] == "pickup"
+    order = await get_order(clean_db, order_id)
+    assert order.fulfillment_type is FulfillmentType.PICKUP
+    assert order.delivery_pricing_status is DeliveryPricingStatus.PICKUP_FREE
+    assert order.delivery_fee == Decimal("0.00")
+    assert order.total == Decimal("110.00")
+    assert order.delivery_zone_id is None and order.delivery_zone_name is None
+    assert order.delivery_lat is None and order.delivery_lng is None
+    assert order.contact_phone is None
+
+    # Невалидный номер и чужой контакт не меняют заказ — повтор подсказки.
+    replies = await driver.text("not a phone")
+    assert replies[0].text == t.t("en", "contact.invalid")
+    assert replies[0].reply_markup["keyboard"][0][0]["request_contact"] is True
+    replies = await driver.contact("+201009998877", user_id=chat_id + 1)
+    assert replies[0].text == t.t("en", "contact.foreign")
+    assert replies[0].reply_markup["keyboard"][0][0]["request_contact"] is True
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    assert (await get_order(clean_db, order_id)).contact_phone is None
+
+    # Свой контакт: телефон и Telegram сохраняются, сразу предпросмотр заказа.
+    replies = await driver.contact("+20 100 123 4567")
+    assert len(replies) == 2
+    assert replies[0].text == t.t("en", "common.done")
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
+    review = replies[1].text
     assert t.t("en", "review.title") in review
     assert "Beef samosa" in review
     assert t.t("en", "fulfillment.pickup") in review
     assert t.t("en", "fulfillment.pickup_hint") in review
     assert f"{t.t('en', 'review.delivery_fee')}: {t.t('en', 'review.delivery_free')}" in review
     assert "Total: 110.00 EGP" in review
+    assert t.t("en", "review.phone", phone="+201001234567") in review
+    assert t.t("en", "review.telegram", telegram="@tester") in review
     assert t.t("en", "review.pay_on_receipt") in review
     assert t.t("en", "review.pending_note") in review
-    review_callbacks = callbacks(replies[0].reply_markup)
+    review_callbacks = callbacks(replies[1].reply_markup)
     assert review_callbacks == [
         "review:submit",
         "review:edit",
@@ -661,12 +754,10 @@ async def test_pickup_flow_samosa_cart_calendar_draft_review_submit(
     assert conversation.flow_state is FlowState.REVIEWING_DRAFT
     assert conversation.context["fulfillment_type"] == "pickup"
     order = await get_order(clean_db, order_id)
-    assert order.fulfillment_type is FulfillmentType.PICKUP
-    assert order.delivery_pricing_status is DeliveryPricingStatus.PICKUP_FREE
-    assert order.delivery_fee == Decimal("0.00")
-    assert order.total == Decimal("110.00")
-    assert order.delivery_zone_id is None and order.delivery_zone_name is None
-    assert order.delivery_lat is None and order.delivery_lng is None
+    assert order.contact_phone == "+201001234567"
+    assert order.contact_telegram_user_id == chat_id
+    assert order.contact_telegram_username == "tester"
+    assert order.contact_telegram_first_name == "Test"
 
     # Отправка на проверку.
     replies, answers = await driver.cb("review:submit")
@@ -696,6 +787,55 @@ async def test_pickup_flow_samosa_cart_calendar_draft_review_submit(
     assert answers[0]["text"] == t.t("en", "error.stale_button")
     assert answers[0]["show_alert"] is True
     assert len(await get_history(clean_db, order_id)) == 2
+
+
+async def test_review_submit_without_phone_asks_contact_instead_of_submitting(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    processor = build_processor(clean_db, messaging)
+    await seed_day(clean_db, TODAY)
+    chat_id = 7002
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("en")
+    await driver.cb("menu:order")
+    await driver.cb("cat:add:samosa_beef")
+    await driver.cb("cart:checkout")
+    await driver.cb(f"cal:pick:{TODAY.isoformat()}")
+    await driver.cb("ff:pickup")
+    conversation = await get_conversation(clean_db, chat_id)
+    order_id = uuid.UUID(conversation.context["draft_order_id"])
+
+    # Страховка для старого черновика в резюме без телефона: submit не проходит.
+    async with clean_db.session_factory() as session:
+        await ConversationRepository(session).save_flow(
+            conversation.id,
+            flow_state=FlowState.REVIEWING_DRAFT,
+            context=conversation.context,
+        )
+        await session.commit()
+    replies, answers = await driver.cb("review:submit")
+    assert answers[0]["text"] is None
+    assert replies[0].text == t.t("en", "contact.ask")
+    assert replies[0].reply_markup["keyboard"][0][0]["request_contact"] is True
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    order = await get_order(clean_db, order_id)
+    assert order.status is OrderStatus.DRAFT
+    assert order.contact_phone is None
+
+    # После телефона предпросмотр открывается, отправка проходит.
+    replies = await driver.contact("+201001234567")
+    assert t.t("en", "review.title") in replies[-1].text
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.REVIEWING_DRAFT
+    replies, answers = await driver.cb("review:submit")
+    assert answers[0]["text"] is None
+    assert [reply.text for reply in replies] == [t.t("en", "review.sent")]
+    order = await get_order(clean_db, order_id)
+    assert order.status is OrderStatus.PENDING_ADMIN_APPROVAL
+    assert order.contact_phone == "+201001234567"
 
 
 # ---------- Сок на сегодня и на будущую дату ----------
@@ -827,6 +967,8 @@ async def test_mixed_cart_product_limit_and_edit_cart_keeps_draft(
     assert order.subtotal == Decimal("195.00")
 
     await driver.cb("ff:pickup")
+    replies = await driver.contact("+201001234567")
+    assert t.t("en", "review.title") in replies[-1].text
     replies, answers = await driver.cb("review:edit")
     assert answers[0]["text"] is None
     assert replies[0].text.startswith(t.t("en", "cart.title"))
@@ -836,6 +978,9 @@ async def test_mixed_cart_product_limit_and_edit_cart_keeps_draft(
     order = await get_order(clean_db, order_id)
     assert order.status is OrderStatus.DRAFT
     assert order.fulfillment_type is FulfillmentType.PICKUP
+    # Телефон сохраняется на черновике при изменении корзины.
+    assert order.contact_phone == "+201001234567"
+    assert order.contact_telegram_username == "tester"
 
     # Увеличение самсы до 2 упаковок (8 шт.) превышает лимит 4 шт. на дату.
     replies, answers = await driver.cb("cart:inc:samosa_beef")
@@ -966,12 +1111,29 @@ async def test_delivery_nasr_location_review_and_submit(clean_db: Database) -> N
     assert replies[0].reply_markup["keyboard"][0][0]["text"] == t.t("en", "location.button")
     replies = await driver.location(30.0131, 31.3547, accuracy=12.5)
     assert len(replies) == 2
-    received, review = replies
+    received, phone_prompt = replies
     assert received.reply_markup == main_reply_keyboard(t, "en")
     assert received.text == t.t(
         "en", "location.received", lat="30.013100", lng="31.354700"
     )
+    assert phone_prompt.text == t.t("en", "contact.ask")
+    assert phone_prompt.reply_markup["keyboard"][0][0]["request_contact"] is True
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    order = await get_order(clean_db, order_id)
+    assert order.delivery_lat == Decimal("30.013100")
+    assert order.delivery_lng == Decimal("31.354700")
+    assert order.contact_phone is None
+
+    # Телефон обязателен и после геолокации — затем предпросмотр.
+    replies = await driver.contact("+201001234567")
+    assert len(replies) == 2
+    assert replies[0].text == t.t("en", "common.done")
+    assert replies[0].reply_markup == main_reply_keyboard(t, "en")
+    review = replies[1]
     assert t.t("en", "review.title") in review.text
+    assert t.t("en", "review.phone", phone="+201001234567") in review.text
+    assert t.t("en", "review.telegram", telegram="@tester") in review.text
     assert t.t("en", "fulfillment.nasr_city", fee="100.00") in review.text
     assert t.t("en", "review.delivery_nasr_estimate", fee="100.00") in review.text
     assert t.t("en", "review.delivery_estimate_note") in review.text
@@ -1049,6 +1211,9 @@ async def test_delivery_outside_nasr_has_no_estimate(clean_db: Database) -> None
     replies, _ = await driver.cb("ff:outside")
     assert replies[0].reply_markup["keyboard"][0][0]["request_location"] is True
     replies = await driver.location(30.1, 31.4)
+    assert replies[1].text == t.t("en", "contact.ask")
+    replies = await driver.contact("+201001234567")
+    assert len(replies) == 2
     review = replies[1]
     assert t.t("en", "review.delivery_negotiated") in review.text
     assert t.t("en", "review.delivery_estimate_note") not in review.text
@@ -1186,9 +1351,15 @@ async def test_draft_expires_lazily_and_language_switch_keeps_state(
     assert order.status is OrderStatus.DRAFT
     assert order.reservation_expires_at == FIXED_NOW + timedelta(minutes=30)
 
-    # Продолжаем на новом языке.
+    # Продолжаем на новом языке: самовывоз → телефон → предпросмотр.
     replies, answers = await driver.cb("ff:pickup")
-    assert replies[0].text.startswith(t.t("ru", "review.title"))
+    assert replies[0].text == t.t("ru", "contact.ask")
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    replies = await driver.contact("+201001234567")
+    assert replies[0].text == t.t("ru", "common.done")
+    assert replies[1].text.startswith(t.t("ru", "review.title"))
+    assert t.t("ru", "review.phone", phone="+201001234567") in replies[1].text
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.REVIEWING_DRAFT
 
@@ -1393,6 +1564,46 @@ async def test_booking_service_errors_are_atomic_and_deadline_caps_expiry(
         assert updated.delivery_pricing_status is DeliveryPricingStatus.PENDING_ADMIN_QUOTE
         assert updated.delivery_fee is None and updated.total is None
         assert updated.delivery_lat is None and updated.delivery_lng is None
+        await session.commit()
+
+    # Без телефона отправка запрещена, даже если способ получения выбран.
+    async with clean_db.session_factory() as session:
+        service = BookingService(session, clock=lambda: FIXED_NOW)
+        with pytest.raises(OrderFlowError) as excinfo:
+            await service.submit_order(
+                order_id=order.id,
+                customer_id=customer_id,
+                conversation_id=conversation_id,
+                locale="en",
+            )
+        assert excinfo.value.code == PHONE_REQUIRED
+        await session.rollback()
+    async with clean_db.session_factory() as session:
+        service = BookingService(session, clock=lambda: FIXED_NOW)
+        with pytest.raises(OrderFlowError) as excinfo:
+            await service.set_contact(
+                order_id=order.id,
+                customer_id=customer_id,
+                conversation_id=conversation_id,
+                phone="12ab",
+            )
+        assert excinfo.value.code == PHONE_INVALID
+        await session.rollback()
+    async with clean_db.session_factory() as session:
+        service = BookingService(session, clock=lambda: FIXED_NOW)
+        contacted = await service.set_contact(
+            order_id=order.id,
+            customer_id=customer_id,
+            conversation_id=conversation_id,
+            phone="+20 (100) 123-4567",
+            telegram_user_id=7701,
+            telegram_username="@tester",
+            telegram_first_name="Test",
+        )
+        assert contacted.contact_phone == "+201001234567"
+        assert contacted.contact_telegram_user_id == 7701
+        assert contacted.contact_telegram_username == "tester"
+        assert contacted.contact_telegram_first_name == "Test"
         await session.commit()
 
     async with clean_db.session_factory() as session:
@@ -1653,16 +1864,28 @@ async def test_order_command_continues_current_step(clean_db: Database) -> None:
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.CHOOSING_FULFILLMENT
 
-    # В резюме /order повторяет резюме, черновик не пересоздаётся.
+    # На шаге телефона /order повторяет запрос телефона, черновик тот же.
     await driver.cb("ff:pickup")
     order_id = uuid.UUID(
         (await get_conversation(clean_db, chat_id)).context["draft_order_id"]
     )
     replies = await driver.text("/order")
+    assert replies[0].text == t.t("en", "contact.ask")
+    assert replies[0].reply_markup["keyboard"][0][0]["request_contact"] is True
+    conversation = await get_conversation(clean_db, chat_id)
+    assert conversation.flow_state is FlowState.ENTERING_PHONE
+    assert conversation.context["draft_order_id"] == str(order_id)
+
+    # После телефона /order в резюме повторяет резюме, черновик не пересоздаётся.
+    replies = await driver.contact("+201001234567")
+    assert t.t("en", "review.title") in replies[-1].text
+    replies = await driver.text("/order")
     assert t.t("en", "review.title") in replies[0].text
     conversation = await get_conversation(clean_db, chat_id)
     assert conversation.flow_state is FlowState.REVIEWING_DRAFT
     assert conversation.context["draft_order_id"] == str(order_id)
+    order = await get_order(clean_db, order_id)
+    assert order.contact_phone == "+201001234567"
 
     # На шаге геолокации /order повторяет запрос локации.
     await driver.cb("review:edit")

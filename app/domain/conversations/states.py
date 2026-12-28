@@ -16,6 +16,7 @@ class FlowState(StrEnum):
     CHOOSING_DATE = "choosing_date"
     CHOOSING_FULFILLMENT = "choosing_fulfillment"
     ENTERING_LOCATION = "entering_location"
+    ENTERING_PHONE = "entering_phone"
     REVIEWING_DRAFT = "reviewing_draft"
     AWAITING_ADMIN_APPROVAL = "awaiting_admin_approval"
     AWAITING_CUSTOMER_ACCEPTANCE = "awaiting_customer_acceptance"

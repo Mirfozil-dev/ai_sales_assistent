@@ -55,13 +55,19 @@ KNOWLEDGE_SEED: tuple[KnowledgeEntrySeed, ...] = (
                 "«Yetkazib berish — Nasr City tashqarisida» yoki «Olib ketish». Yetkazib berish "
                 "uchun "
                 "«Lokatsiya yuborish» tugmasi orqali geolokatsiyani yuboring.\n"
-                "6. Buyurtmani tekshirib, «Tekshiruvga yuborish» tugmasini bosing.\n"
-                "7. «Yakuniy shartlar» xabarini kuting va «Qabul qilish» yoki «Rad etish» "
+                "6. Aloqa uchun telefon raqamingizni «Kontaktni yuborish» tugmasi orqali "
+                "yuboring yoki xabar qilib yozing — menejer buyurtma bo‘yicha siz bilan "
+                "bog‘lanadi. Telefon va Telegram hisobingiz buyurtma ko‘rinishida va menejer "
+                "kartochkasida ko‘rinadi.\n"
+                "7. Buyurtmani tekshirib, «Tekshiruvga yuborish» tugmasini bosing.\n"
+                "8. «Yakuniy shartlar» xabarini kuting va «Qabul qilish» yoki «Rad etish» "
                 "tugmasini bosing.\n\n"
                 "To‘lov qabul qilganda naqd pul bilan amalga oshiriladi. Samsa 4 donadan iborat "
-                "paketlarda, sharbat esa 1 litrlik hajmda sotiladi. Rasmiylashtirishni "
-                "to‘xtatish va "
-                "savatni tozalash uchun /cancel buyrug‘ini yuboring.",
+                "paketlarda, sharbat esa 1 litrlik hajmda sotiladi. Buyurtmani xabar bilan ham "
+                "boshlash mumkin: masalan, «tovuqli samsa olib ketish uchun» deb yozsangiz, "
+                "bot uni darhol olib ketishga moslab, telefon raqamingizni so‘raydi va "
+                "buyurtma ko‘rinishini ko‘rsatadi. Rasmiylashtirishni to‘xtatish va savatni "
+                "tozalash uchun /cancel buyrug‘ini yuboring.",
             ),
             "ru": _tr(
                 "Как сделать заказ в боте?",
@@ -74,12 +80,16 @@ KNOWLEDGE_SEED: tuple[KnowledgeEntrySeed, ...] = (
                 "5. Выберите способ получения: «Доставка — Nasr City», "
                 "«Доставка — за пределами Nasr City» или «Самовывоз». Для доставки отправьте "
                 "геолокацию кнопкой «Отправить локацию».\n"
-                "6. Проверьте заказ и нажмите «Отправить на проверку».\n"
-                "7. Дождитесь сообщения «Окончательные условия» и нажмите «Принять» или "
+                "6. Отправьте номер телефона для связи кнопкой «Отправить контакт» или "
+                "напишите его сообщением — менеджер свяжется с вами по заказу. Телефон и ваш "
+                "Telegram видны в предпросмотре заказа и в карточке у менеджера.\n"
+                "7. Проверьте заказ и нажмите «Отправить на проверку».\n"
+                "8. Дождитесь сообщения «Окончательные условия» и нажмите «Принять» или "
                 "«Отказаться».\n\n"
                 "Оплата — наличными при получении. Самса продаётся упаковками по 4 шт., сок — по "
-                "1 л. "
-                "Прервать оформление и очистить корзину можно командой /cancel.",
+                "1 л. Начать заказ можно и сообщением: например, «хочу самсу с курицей "
+                "самовывоз» — бот сразу оформит его на самовывоз, попросит телефон и покажет "
+                "предпросмотр. Прервать оформление и очистить корзину можно командой /cancel.",
             ),
             "en": _tr(
                 "How do I place an order in the bot?",
@@ -93,11 +103,16 @@ KNOWLEDGE_SEED: tuple[KnowledgeEntrySeed, ...] = (
                 "“Delivery — outside Nasr City” or “Pickup”. For delivery, send your location "
                 "with the "
                 "“Send location” button.\n"
-                "6. Review your order and tap “Send for review”.\n"
-                "7. Wait for the “Final terms” message and tap “Accept” or “Decline”.\n\n"
+                "6. Send your contact phone number with the “Send contact” button or type it "
+                "in a message — the manager will contact you about the order. Your phone and "
+                "Telegram are shown in the order preview and on the manager’s card.\n"
+                "7. Review your order and tap “Send for review”.\n"
+                "8. Wait for the “Final terms” message and tap “Accept” or “Decline”.\n\n"
                 "Payment is in cash on receipt. Samosa is sold in packs of 4 pcs, juice in 1 L "
-                "units. "
-                "To cancel the current order draft and clear the cart, send /cancel.",
+                "units. You can also start an order with a message: for example, “I want "
+                "chicken samosa for pickup” — the bot will set pickup right away, ask for your "
+                "phone and show the order preview. To cancel the current order draft and clear "
+                "the cart, send /cancel.",
             ),
             "ar": _tr(
                 "كيف أقوم بتقديم طلب في البوت؟",
@@ -108,10 +123,15 @@ KNOWLEDGE_SEED: tuple[KnowledgeEntrySeed, ...] = (
                 "4. في السلة اضغط «اختر التاريخ» واختر تاريخًا واحدًا للطلب بأكمله.\n"
                 "5. اختر طريقة الاستلام: «توصيل — مدينة نصر» أو «توصيل — خارج مدينة نصر» أو "
                 "«الاستلام من الفرع». للتوصيل أرسل موقعك عبر زر «إرسال الموقع».\n"
-                "6. راجع طلبك واضغط «إرسال للمراجعة».\n"
-                "7. انتظر رسالة «الشروط النهائية» ثم اضغط «قبول» أو «رفض».\n\n"
+                "6. أرسل رقم هاتفك للتواصل عبر زر «إرسال جهة الاتصال» أو اكتبه في رسالة — "
+                "سيتواصل معك المدير بخصوص الطلب. يظهر هاتفك وحسابك في تيليجرام في معاينة "
+                "الطلب وفي بطاقة المدير.\n"
+                "7. راجع طلبك واضغط «إرسال للمراجعة».\n"
+                "8. انتظر رسالة «الشروط النهائية» ثم اضغط «قبول» أو «رفض».\n\n"
                 "الدفع نقدًا عند الاستلام. تُباع السمبوسة في عبوات من 4 قطع، والعصير بوحدات 1 لتر. "
-                "لإلغاء الطلب الحالي وتفريغ السلة أرسل /cancel.",
+                "يمكنك أيضًا بدء الطلب برسالة: مثلًا «أريد سمبوسة بالدجاج للاستلام من الفرع» — "
+                "سيجهّز البوت الطلب للاستلام من الفرع فورًا، ويطلب رقم هاتفك، ثم يعرض معاينة "
+                "الطلب. لإلغاء الطلب الحالي وتفريغ السلة أرسل /cancel.",
             ),
         },
     ),

@@ -120,6 +120,17 @@ async def _create_token(
 # ---------- Текст карточки ----------
 
 
+def _admin_telegram_link(card: OrderCardData) -> str | None:
+    """Ссылка на Telegram клиента по username (если профиль её содержит)."""
+    if not card.contact_telegram_username:
+        return None
+    safe_username = html.escape(card.contact_telegram_username, quote=True)
+    link = f'<a href="https://t.me/{safe_username}">@{safe_username}</a>'
+    if card.contact_telegram_first_name:
+        link = f"{link} ({_esc(card.contact_telegram_first_name)})"
+    return link
+
+
 def build_admin_card_text(
     translator: Translator, locale: str, card: OrderCardData
 ) -> str:
@@ -234,6 +245,33 @@ def build_admin_card_text(
             f"{translator.t(locale, 'review.fulfillment')}: "
             f"{translator.t(locale, 'admin.order.fulfillment.pickup')}"
         )
+
+    contact_lines: list[str] = []
+    if card.contact_phone:
+        contact_lines.append(
+            translator.t(
+                locale, "admin.order.phone", phone=_esc(card.contact_phone)
+            )
+        )
+    telegram_link = _admin_telegram_link(card)
+    if telegram_link is not None:
+        contact_lines.append(
+            translator.t(
+                locale, "admin.order.telegram", telegram=telegram_link
+            )
+        )
+    elif card.contact_telegram_user_id is not None:
+        contact_lines.append(
+            translator.t(
+                locale,
+                "contact.telegram_id",
+                id=str(card.contact_telegram_user_id),
+            )
+        )
+    if contact_lines:
+        lines.append("")
+        lines.append(translator.t(locale, "admin.order.contact"))
+        lines.extend(contact_lines)
 
     if order.total is not None:
         lines.append(

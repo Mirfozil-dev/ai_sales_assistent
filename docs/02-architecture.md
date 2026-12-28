@@ -162,9 +162,10 @@ POST /telegram/webhook
 | `browsing` | Просмотр каталога/FAQ/информации | В `idle` или `cart` |
 | `cart` | Сбор корзины: товар, количество, продажные единицы; для сока на сегодня проверяется остаток на сегодня | → `choosing_date` |
 | `choosing_date` | Inline-календарь, одна дата на весь заказ (без времени и слотов) | → `choosing_fulfillment` |
-| `choosing_fulfillment` | Выбор: доставка Nasr City (примерно 100 EGP), доставка за пределами Nasr City (цену подтвердит администратор), самовывоз | Любая доставка → `entering_location`; самовывоз → `reviewing_draft` |
-| `entering_location` | Ожидание геолокации Telegram (reply-кнопка «Отправить локацию» или вложение → Геолокация) | После получения координат → `reviewing_draft`; текст/иное вложение → повтор подсказки |
-| `reviewing_draft` | Предварительное резюме, кнопка «Отправить на проверку»; для доставки — «Изменить локацию» | → `awaiting_admin_approval`; «Изменить локацию» → `entering_location` |
+| `choosing_fulfillment` | Выбор: доставка Nasr City (примерно 100 EGP), доставка за пределами Nasr City (цену подтвердит администратор), самовывоз | Любая доставка → `entering_location`; самовывоз → `entering_phone` (если телефон ещё не указан) или `reviewing_draft` |
+| `entering_location` | Ожидание геолокации Telegram (reply-кнопка «Отправить локацию» или вложение → Геолокация) | После получения координат → `entering_phone` (если телефон ещё не указан) или `reviewing_draft`; текст/иное вложение → повтор подсказки |
+| `entering_phone` | Ожидание телефона для связи: reply-кнопка «Отправить контакт» (`request_contact=true`, только свой контакт) или номер текстом сообщением | После валидного номера → `reviewing_draft`; чужой контакт/невалидный номер → повтор подсказки; черновик потерян → `idle` |
+| `reviewing_draft` | Предварительное резюме (включая телефон и Telegram клиента), кнопка «Отправить на проверку»; для доставки — «Изменить локацию» | → `awaiting_admin_approval`; «Изменить локацию» → `entering_location`; нет телефона (старый черновик) → `entering_phone` |
 | `awaiting_admin_approval` | Заказ отправлен, ждём решения администратора | При approve → `awaiting_customer_acceptance`; при reject/expire → `idle` |
 | `awaiting_customer_acceptance` | Показаны финальные условия | При accept/decline/expire → `idle`; при revise → `awaiting_admin_approval` |
 | `support` | Открыт support-тикет или клиент запросил человека | После закрытия тикета → `idle` |

@@ -86,29 +86,39 @@ Uchta variant paydo bo‘ladi (shuningdek **Orqaga** va **Bekor qilish** tugmala
 3. Qabul qilingandan keyin bot koordinatalarni ko‘rsatadi: «Lokatsiya qabul qilindi: … Nuqta to‘g‘ri ekanligini tekshiring.». Bot koordinatalar bo‘yicha manzilni aniqlamaydi va masofani hisoblamaydi — u faqat nuqtani administratorga uzatadi.
 4. Fikringizdan qaytdingizmi yoki xato ketdimi? **Orqaga** qabul qilish usulini tanlashga qaytaradi, **Bekor qilish** rasmiylashtirishni bekor qiladi va savatni tozalaydi. Keyinroq nuqtani xulosadagi **Lokatsiyani o‘zgartirish** tugmasi bilan o‘zgartirish mumkin.
 
-### 5-qadam. Buyurtmani tekshirish
+### 5-qadam. Aloqa uchun telefon va Telegram
+
+Telefon menejer siz bilan buyurtma bo‘yicha bog‘lanishi uchun kerak — usiz buyurtma yuborilmaydi.
+
+- Kiritish maydoni ostidagi **Kontaktni yuborish** tugmasini bosing (Telegram raqamingizni o‘zi qo‘yadi) yoki raqamni xabar qilib yozing: 7–15 raqam, `+`, bo‘sh joy, qavs va chiziqchalar bilan bo‘lishi mumkin.
+- Faqat **sizning** kontaktingiz qabul qilinadi. Boshqa odamning kontaktini yuborsangiz, bot «Bu boshqa odamning kontakti…» deb javob beradi va yana o‘z raqamingizni so‘raydi; raqam aniqlanmasa — «Raqamni aniqlab bo‘lmadi…».
+- Qadam **Olib ketish** tanlangandan keyin darhol ochiladi (yetkazib berish uchun — geolokatsiyadan keyin); usiz buyurtmani yuborib bo‘lmaydi.
+- Telegram hisobingizni bot o‘zi eslab qoladi (`@username`, username bo‘lmasa — raqamli Telegram ID). Telefon va Telegram buyurtma xulosasida va administratorning buyurtma kartochkasida ko‘rinadi.
+
+### 6-qadam. Buyurtmani tekshirish
 
 Bot «Buyurtmani tekshiring» xulosasini ko‘rsatadi:
 
 - mahsulotlar (nomi, miqdori, birligi, summasi; bugungi sharbat uchun — «bugungi sharbat» belgisi);
 - sana;
 - qabul qilish usuli; yetkazib berish uchun — koordinatalar va narx haqida izoh (Nasr City uchun — taxminiy narx, qolganlar uchun — «Yetkazib berish narxini administrator belgilaydi»); olib ketish uchun — to‘ldirilgan bo‘lsa, manzil va vaqt;
+- aloqa uchun telefon va Telegram (`@username` yoki Telegram ID);
 - jami: olib ketish uchun — aniq (faqat mahsulotlar); yetkazib berish uchun — «Jami summa administrator tomonidan tasdiqlanadi»;
 - «Naqd pul bilan qabul qilganda to‘lash».
 
 Tugmalar: **Tekshiruvga yuborish**, **Savatni o‘zgartirish**, **Lokatsiyani o‘zgartirish** (yetkazib berish uchun), **Bekor qilish**.
 
-- **Savatni o‘zgartirish** savatga qaytaradi; qoralama o‘sha sanaga qayta hisoblanadi, davom etish uchun yana **Sanani tanlash** tugmasini bosing — sana va qabul qilish usuli qaytadan tasdiqlanadi.
+- **Savatni o‘zgartirish** savatga qaytaradi; qoralama o‘sha sanaga qayta hisoblanadi, davom etish uchun yana **Sanani tanlash** tugmasini bosing — sana, qabul qilish usuli va telefon qaytadan tasdiqlanadi.
 - **Bekor qilish** (yoki `/cancel`) qoralamani bekor qiladi va savatni tozalaydi.
-- **Tekshiruvga yuborish** buyurtmani administratorga yuboradi: «Buyurtma administratorga yuborildi. Javobni kutib turing.». Buyurtma holati — **Administrator tekshiruvida**.
+- **Tekshiruvga yuborish** buyurtmani administratorga yuboradi: «Buyurtma administratorga yuborildi. Javobni kutib turing.». Buyurtma holati — **Administrator tekshiruvida**. Telefon bo‘lmasa, bot avval uni so‘raydi.
 
-### 6-qadam. Administrator tomonidan tekshirish
+### 7-qadam. Administrator tomonidan tekshirish
 
 - Administrator buyurtmani tekshiradi. Yetkazib berishli buyurtma uchun u **yetkazib berish narxini belgilaydi**; olib ketish uchun jami allaqachon yakuniy.
 - Buyurtma tekshiruvni va sizning qaroringizni kutayotganda sana va sharbat qoldig‘i siz uchun band qilingan. Tasdiqlashga ulgurmasangiz, bandlik muddati tugaydi: «Buyurtma muddati tugadi.».
 - Agar administrator shartlarni o‘zgartirsa, «… buyurtmasining shartlari administrator tomonidan o‘zgartirildi. Yangi tasdiqlashni kuting.» xabari va yangilangan «Yakuniy shartlar» xabari keladi.
 
-### 7-qadam. Yakuniy shartlar: «Qabul qilish» yoki «Rad etish»
+### 8-qadam. Yakuniy shartlar: «Qabul qilish» yoki «Rad etish»
 
 Bot buyurtma raqami, tarkibi, sanasi, qabul qilish usuli, yetkazib berish narxi (agar bo‘lsa) va naqd pul bilan to‘lanadigan jami bilan **«Yakuniy shartlar»** xabarini yuboradi. Uning ostida tugmalar:
 
@@ -151,13 +161,14 @@ Holat o‘zgarganda bot «… buyurtmasi: <holat>» xabarini yuboradi.
 
 ## 7. Erkin matn va AI yordamchisi
 
-Tugmalardan tashqari botga oddiy matn bilan yozish mumkin. Masalan: «Sizda nima bor?», «Mol go‘shtli samsadan 2 paket xohlayman», «Bugun qancha litr sharbat bor?», «Rahmat!». Erkin matn siz tugmali qadam o‘rtasida bo‘lmaganingizda qabul qilinadi: kalendar, qabul qilish usuli, buyurtmani tekshirish va geolokatsiya qadamlarida bot variantni tugma bilan tanlashni so‘raydi (geolokatsiya qadamida — lokatsiya yuborishni qayta so‘raydi).
+Tugmalardan tashqari botga oddiy matn bilan yozish mumkin. Masalan: «Sizda nima bor?», «Mol go‘shtli samsadan 2 paket xohlayman», «Bugun qancha litr sharbat bor?», «Tovuqli samsa olib ketish uchun», «Rahmat!». Erkin matn siz tugmali qadam o‘rtasida bo‘lmaganingizda qabul qilinadi: kalendar, qabul qilish usuli, buyurtmani tekshirish, geolokatsiya va telefon qadamlarida bot variantni tugma bilan tanlashni so‘raydi (geolokatsiya qadamida — lokatsiya yuborishni qayta so‘raydi, telefon qadamida — raqamni so‘raydi).
 
 Bu qanday ishlaydi:
 
 - Erkin matn AI xizmatlari tomonidan faqat rozilikdan keyin qayta ishlanadi. Rozilik avtomatik qayd etiladi: ish boshida tilni birinchi tanlaganda (agar AI yoqilgan bo‘lsa) yoki birinchi erkin xabarda. Bot bu haqda salomlashuvda va `/privacy` da ogohlantiradi.
 - AI savolni tushunishga va javobni **tekshirilgan bilimlar bazasidan** tanlashga yordam beradi. Narxlar, mavjudlik, sanalar, limitlar, buyurtma holatlari, to‘lov va huquqlarni har doim tizimning o‘zi (backend) yoki administrator belgilaydi, AI emas.
 - Agar AI buyurtma bermoqchi ekaningizni tushunsa, tugmalar bilan variantlarni taklif qiladi (masalan, «Mol go‘shtli samsa: 1 × 1 paket (4 dona) — 110.00 EGP»). Pozitsiya savatga faqat tugma bosilgandan keyin tushadi — AI buyurtmani o‘zi o‘zgartirmaydi va miqdorni yaxlitlamaydi.
+- **Xabardan darhol olib ketish.** Agar xabarda mahsulot, miqdor va «olib ketish» so‘zi bo‘lsa, masalan «Tovuqli samsa olib ketish uchun», bot oraliq tugmalarni ko‘rsatmaydi: darhol olib ketish uchun qoralama tuzadi, mahsulotni paketlarda qo‘shadi (2 dona samsa — 1 paket 4 dona; sharbat uchun — 1 l), sanani tanlaydi (siz sana aytgan bo‘lsangiz — o‘shani, aks holda birinchi mavjud sanani) va telefon raqamingizni so‘raydi. Raqam yuborilgach darhol buyurtma xulosasi ochiladi. Mos sana bo‘lmasa, bot bu haqda xabar beradi va buyurtma yaratilmaydi. Miqdorni har doim backend tekshiradi, AI emas.
 - **Chatga shaxsiy ma’lumotlarni yubormang**: manzillar, telefonlar, e-mail, ismlar, to‘lov rekvizitlari. Ular bo‘lgan xabar AI ga yuborilmaydi — bot «Xabaringizda shaxsiy ma’lumotlar (telefon, manzil, pochta yoki raqam) borligi uchun uni AI ga yubormadim. Tugmalardan foydalaning yoki shaxsiy ma’lumotlarsiz yozing.» deb javob beradi.
 - Agar bilimlar bazasida javob bo‘lmasa, bot halol aytadi: «Bu savolga javobni bilmayman…» — va **Yordam** yoki `/support` ni taklif qiladi.
 - Agar AI vaqtincha mavjud bo‘lmasa yoki siz rozilikni bekor qilgan bo‘lsangiz, bot bu haqda xabar beradi; **tugmalar orqali buyurtma berish to‘liq ishlaydi**.

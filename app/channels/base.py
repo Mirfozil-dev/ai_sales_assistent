@@ -32,6 +32,15 @@ class Location:
 
 
 @dataclass(frozen=True, slots=True)
+class ContactInfo:
+    """Контакт, отправленный через кнопку Telegram ``request_contact``."""
+
+    phone_number: str
+    first_name: str | None = None
+    user_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class InboundEvent:
     """Нормализованное входящее событие обычного Telegram-бота."""
 
@@ -48,6 +57,7 @@ class InboundEvent:
     text: str | None = None
     telegram_date: datetime | None = None
     location: Location | None = None
+    contact: ContactInfo | None = None
     is_private_chat: bool = True
     username: str | None = None
     first_name: str | None = None

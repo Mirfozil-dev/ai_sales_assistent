@@ -27,6 +27,7 @@ from app.channels.telegram.keyboards import (
     calendar_inline_keyboard,
     cart_inline_keyboard,
     catalog_inline_keyboard,
+    contact_request_keyboard,
     fulfillment_inline_keyboard,
     language_inline_keyboard,
     location_actions_inline_keyboard,
@@ -55,7 +56,7 @@ from app.channels.telegram.types import (
 from app.db.models.customers import LanguageSource
 from app.db.repositories.ai import ConsentRepository, KnowledgeRepository
 from app.db.repositories.callback_tokens import CallbackTokenRepository
-from app.db.repositories.catalog import ProductRepository
+from app.db.repositories.catalog import ProductRepository, ProductView
 from app.db.repositories.conversations import (
     ConversationMessageRepository,
     ConversationRepository,
@@ -70,6 +71,7 @@ from app.domain.common.money import ZERO, quantize_money
 from app.domain.common.timeutils import business_date, utc_now
 from app.domain.conversations.states import FlowState, HandlingMode
 from app.domain.delivery.rules import DEFAULT_NASR_CITY_ESTIMATE, PricingMode
+from app.domain.ordering.contact import normalize_phone
 from app.domain.ordering.errors import (
     CART_EMPTY,
     DATE_FULL,
@@ -82,6 +84,8 @@ from app.domain.ordering.errors import (
     MULTIPLE_OF_4,
     ORDER_EXPIRED,
     ORDERS_PAUSED,
+    PHONE_INVALID,
+    PHONE_REQUIRED,
     PRODUCT_UNAVAILABLE,
     STALE,
     OrderFlowError,
@@ -154,6 +158,8 @@ ERROR_TRANSLATION_KEYS: dict[str, str] = {
     FULFILLMENT_REQUIRED: "error.stale_button",
     LOCATION_REQUIRED: "error.location_required",
     LOCATION_INVALID: "location.invalid",
+    PHONE_REQUIRED: "error.phone_required",
+    PHONE_INVALID: "contact.invalid",
 }
 
 DELIVERY_ZONE_CODES: dict[str, str] = {
@@ -348,9 +354,22 @@ class BotHandler:
                 replies=[Reply(self._t.t(locale, "error.open_menu"), self._reply_menu(locale))]
             )
 
+        if event.contact is not None:
+            if (
+                contact.flow_state is FlowState.ENTERING_PHONE
+                and event.event_type is EventType.MESSAGE
+            ):
+                return await self._handle_phone_input(session, event, contact, locale)
+            # Контакт вне шага телефона не меняет заказ.
+            return HandlerOutcome(
+                replies=[Reply(self._t.t(locale, "error.open_menu"), self._reply_menu(locale))]
+            )
+
         if event.event_type is EventType.UNSUPPORTED or event.text is None:
             if contact.flow_state is FlowState.ENTERING_LOCATION:
                 return self._repeat_location(locale)
+            if contact.flow_state is FlowState.ENTERING_PHONE:
+                return self._repeat_phone(locale)
             return HandlerOutcome(
                 replies=[Reply(self._t.t(locale, "error.text_only"), self._reply_menu(locale))]
             )
@@ -370,6 +389,11 @@ class BotHandler:
         if contact.flow_state is FlowState.ENTERING_LOCATION:
             # Текст на шаге геолокации не принимается — повторяем подсказку.
             return self._repeat_location(locale)
+
+        if contact.flow_state is FlowState.ENTERING_PHONE:
+            # Телефон вводится текстом или кнопкой контакта — без AI и без
+            # проверки на PII: это обязательный шаг оформления заказа.
+            return await self._handle_phone_input(session, event, contact, locale)
 
         # Свободный текст в обычном состоянии: AI после согласия (оно
         # оформляется автоматически при выборе языка или первом сообщении).
@@ -399,7 +423,10 @@ class BotHandler:
             replies = [
                 Reply(self._welcome_text(locale, contact), self._reply_menu(locale))
             ]
-            if contact.flow_state is FlowState.ENTERING_LOCATION:
+            if contact.flow_state in {
+                FlowState.ENTERING_LOCATION,
+                FlowState.ENTERING_PHONE,
+            }:
                 replies.append(
                     Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale))
                 )
@@ -415,7 +442,10 @@ class BotHandler:
             replies = [
                 Reply(self._welcome_text(locale, contact), self._reply_menu(locale))
             ]
-            if contact.flow_state is FlowState.ENTERING_LOCATION:
+            if contact.flow_state in {
+                FlowState.ENTERING_LOCATION,
+                FlowState.ENTERING_PHONE,
+            }:
                 replies.append(
                     Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale))
                 )
@@ -555,6 +585,7 @@ class BotHandler:
                 FlowState.CHOOSING_DATE,
                 FlowState.CHOOSING_FULFILLMENT,
                 FlowState.ENTERING_LOCATION,
+                FlowState.ENTERING_PHONE,
                 FlowState.REVIEWING_DRAFT,
             }
         )
@@ -565,7 +596,10 @@ class BotHandler:
             state=FlowState.IDLE,
             reason="customer_cancel_command",
         )
-        if contact.flow_state is FlowState.ENTERING_LOCATION:
+        if contact.flow_state in {
+            FlowState.ENTERING_LOCATION,
+            FlowState.ENTERING_PHONE,
+        }:
             return HandlerOutcome(
                 replies=[
                     Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale)),
@@ -622,6 +656,40 @@ class BotHandler:
                         context=context,
                     )
                     return HandlerOutcome(replies=self._location_prompt(locale))
+                if contact.flow_state is FlowState.ENTERING_PHONE:
+                    ready_for_review = bool(draft.contact_phone) and (
+                        draft.fulfillment_type is FulfillmentType.PICKUP
+                        or (
+                            draft.fulfillment_type is FulfillmentType.DELIVERY
+                            and draft.delivery_lat is not None
+                            and draft.delivery_lng is not None
+                        )
+                    )
+                    if ready_for_review:
+                        settings = await BusinessSettingsRepository(
+                            session
+                        ).get_flow_settings()
+                        await self._save(
+                            session,
+                            contact,
+                            state=FlowState.REVIEWING_DRAFT,
+                            context=context,
+                        )
+                        return HandlerOutcome(
+                            replies=[
+                                await self._review_reply(
+                                    session, locale, draft, settings
+                                )
+                            ]
+                        )
+                    # Шаг телефона уже открыт — повторяем приглашение.
+                    await self._save(
+                        session,
+                        contact,
+                        state=FlowState.ENTERING_PHONE,
+                        context=context,
+                    )
+                    return HandlerOutcome(replies=self._phone_prompt(locale))
                 if contact.flow_state is FlowState.CHOOSING_DATE:
                     return await self._open_calendar(
                         session, contact, locale, context
@@ -632,6 +700,15 @@ class BotHandler:
                     and draft.delivery_lng is not None
                     and contact.flow_state is FlowState.REVIEWING_DRAFT
                 ):
+                    if not draft.contact_phone:
+                        # Без телефона предпросмотр недоступен: сначала контакт.
+                        await self._save(
+                            session,
+                            contact,
+                            state=FlowState.ENTERING_PHONE,
+                            context=context,
+                        )
+                        return HandlerOutcome(replies=self._phone_prompt(locale))
                     settings = await BusinessSettingsRepository(
                         session
                     ).get_flow_settings()
@@ -689,10 +766,6 @@ class BotHandler:
                 return self._repeat_location(locale)
             return await self._location_lost(session, contact, locale, context)
 
-        await self._save(
-            session, contact, state=FlowState.REVIEWING_DRAFT, context=context
-        )
-        settings = await BusinessSettingsRepository(session).get_flow_settings()
         lat = order.delivery_lat
         lng = order.delivery_lng
         received = self._t.t(
@@ -701,10 +774,101 @@ class BotHandler:
             lat=f"{lat:.6f}" if lat is not None else "",
             lng=f"{lng:.6f}" if lng is not None else "",
         )
+        if not order.contact_phone:
+            # После координат — обязательный телефон, затем предпросмотр.
+            await self._save(
+                session,
+                contact,
+                state=FlowState.ENTERING_PHONE,
+                context=context,
+            )
+            replies = [Reply(received, self._reply_menu(locale))]
+            replies.extend(self._phone_prompt(locale))
+            return HandlerOutcome(replies=replies)
+        await self._save(
+            session, contact, state=FlowState.REVIEWING_DRAFT, context=context
+        )
+        settings = await BusinessSettingsRepository(session).get_flow_settings()
         review = await self._review_reply(session, locale, order, settings)
         return HandlerOutcome(
             replies=[Reply(received, self._reply_menu(locale)), review]
         )
+
+    async def _handle_phone_input(
+        self,
+        session: AsyncSession,
+        event: InboundEvent,
+        contact: ContactContext,
+        locale: str,
+    ) -> HandlerOutcome:
+        """Принять телефон (кнопкой контакта или текстом) и показать заказ."""
+        context = self._copy_context(contact)
+        draft_id = self._draft_id(context)
+        if draft_id is None:
+            return await self._location_lost(session, contact, locale, context)
+
+        if event.contact is not None:
+            if (
+                event.contact.user_id is not None
+                and event.external_user_id is not None
+                and event.contact.user_id != event.external_user_id
+            ):
+                # Чужой контакт не принимаем: нужен телефон самого клиента.
+                return self._repeat_phone(locale, message_key="contact.foreign")
+            raw_phone: str | None = event.contact.phone_number
+            first_name = event.contact.first_name or event.first_name
+        else:
+            raw_phone = event.text
+            first_name = event.first_name
+
+        normalized = normalize_phone(raw_phone)
+        if normalized is None:
+            return self._repeat_phone(locale)
+
+        booking = self._booking(session)
+        try:
+            order = await booking.set_contact(
+                order_id=draft_id,
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                phone=normalized,
+                telegram_user_id=event.external_user_id,
+                telegram_username=event.username,
+                telegram_first_name=first_name,
+            )
+        except OrderFlowError as exc:
+            if exc.code == PHONE_INVALID:
+                return self._repeat_phone(locale)
+            return await self._location_lost(session, contact, locale, context)
+
+        await self._save(
+            session, contact, state=FlowState.REVIEWING_DRAFT, context=context
+        )
+        settings = await BusinessSettingsRepository(session).get_flow_settings()
+        review = await self._review_reply(session, locale, order, settings)
+        replies = self._maybe_done(locale, contact)
+        replies.append(review)
+        return HandlerOutcome(replies=replies)
+
+    def _repeat_phone(
+        self, locale: str, *, message_key: str = "contact.invalid"
+    ) -> HandlerOutcome:
+        return HandlerOutcome(
+            replies=[
+                Reply(
+                    self._t.t(locale, message_key),
+                    contact_request_keyboard(self._t.t(locale, "contact.button")),
+                )
+            ]
+        )
+
+    def _phone_prompt(self, locale: str) -> list[Reply]:
+        return [
+            Reply(
+                self._t.t(locale, "contact.ask"),
+                contact_request_keyboard(self._t.t(locale, "contact.button")),
+            )
+        ]
 
     async def _location_lost(
         self,
@@ -1084,7 +1248,10 @@ class BotHandler:
             state=FlowState.IDLE,
             reason="customer_cancelled_draft",
         )
-        if contact.flow_state is FlowState.ENTERING_LOCATION:
+        if contact.flow_state in {
+            FlowState.ENTERING_LOCATION,
+            FlowState.ENTERING_PHONE,
+        }:
             replies = [
                 Reply(self._t.t(locale, "flow.cancelled"), self._reply_menu(locale)),
                 Reply(self._t.t(locale, "menu.title"), self._reply_menu(locale)),
@@ -1096,8 +1263,11 @@ class BotHandler:
         return HandlerOutcome(callback_answer=CallbackAnswer(), replies=replies)
 
     def _maybe_done(self, locale: str, contact: ContactContext) -> list[Reply]:
-        """Вернуть главную reply-клавиатуру, если на экране была клавиатура локации."""
-        if contact.flow_state is FlowState.ENTERING_LOCATION:
+        """Вернуть главную reply-клавиатуру после временной клавиатуры шага."""
+        if contact.flow_state in {
+            FlowState.ENTERING_LOCATION,
+            FlowState.ENTERING_PHONE,
+        }:
             return [Reply(self._t.t(locale, "common.done"), self._reply_menu(locale))]
         return []
 
@@ -1409,6 +1579,31 @@ class BotHandler:
                 ]
             )
         quantity = decision.quantity if decision.quantity and decision.quantity > 0 else None
+        if decision.fulfillment_mode == "pickup":
+            # «Хочу 2 самсы с курицей самовывоз»: без уточняющих кнопок сразу
+            # собираем заказ на самовывоз и ведём к телефону → предпросмотру.
+            if view.pack_size <= 1:
+                pickup_units = quantity or 1
+            else:
+                pickup_units = max(1, math.ceil((quantity or 0) / view.pack_size))
+            if pickup_units > 99:
+                return HandlerOutcome(
+                    replies=[
+                        Reply(
+                            self._t.t(locale, "error.invalid_quantity"),
+                            self._reply_menu(locale),
+                        )
+                    ]
+                )
+            return await self._ai_pickup_checkout(
+                session,
+                contact,
+                locale,
+                context,
+                view,
+                pickup_units,
+                decision.requested_date,
+            )
         units_candidates: list[int]
         if view.pack_size <= 1:
             units_candidates = [quantity or 1]
@@ -1453,6 +1648,127 @@ class BotHandler:
                 )
             ]
         )
+
+    async def _ai_pickup_checkout(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        context: dict[str, Any],
+        view: ProductView,
+        units: int,
+        requested_date: date | None,
+    ) -> HandlerOutcome:
+        """Самовывоз из свободного текста: корзина → дата → телефон → предпросмотр.
+
+        Цены, доступность даты, ёмкости и остатки проверяет backend через
+        ``BookingService``; AI лишь передал товар, количество, «самовывоз» и,
+        возможно, дату. При любой ошибке заказ не создаётся, клиент получает
+        локализованное пояснение.
+        """
+        raw = self._raw_cart(context)
+        product_key = str(view.id)
+        existing_units = 0
+        for entry in raw:
+            if str(entry.get("product_id")) == product_key:
+                try:
+                    existing_units += int(entry.get("units", 0))
+                except (TypeError, ValueError):
+                    continue
+        new_units = existing_units + units
+        if new_units > 99:
+            return HandlerOutcome(
+                replies=[
+                    Reply(
+                        self._t.t(locale, "error.invalid_quantity"),
+                        self._reply_menu(locale),
+                    )
+                ]
+            )
+        new_raw = [
+            entry for entry in raw if str(entry.get("product_id")) != product_key
+        ]
+        new_raw.append({"product_id": product_key, "units": new_units})
+
+        booking = self._booking(session)
+        settings = await BusinessSettingsRepository(session).get_flow_settings()
+        now = self._now()
+        today = business_date(now, settings.timezone)
+        existing_draft_id = self._draft_id(context)
+        try:
+            items = await booking.resolve_cart(locale, new_raw)
+            if requested_date is not None:
+                target = requested_date
+            else:
+                horizon = max(0, settings.preorder_horizon_days)
+                candidates = [
+                    today + timedelta(days=offset)
+                    for offset in range(horizon + 1)
+                ]
+                states = await booking.date_states(
+                    items,
+                    candidates,
+                    exclude_order_id=existing_draft_id,
+                    settings=settings,
+                    now=now,
+                )
+                target = next(
+                    (
+                        day
+                        for day in candidates
+                        if states.get(day) is DateState.AVAILABLE
+                    ),
+                    None,
+                )
+                if target is None:
+                    raise OrderFlowError(
+                        ORDERS_PAUSED if settings.orders_paused else DATE_UNAVAILABLE
+                    )
+            result = await booking.select_date(
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                locale=locale,
+                raw_cart_items=new_raw,
+                target_date=target,
+                existing_draft_id=existing_draft_id,
+                reset_fulfillment=True,
+            )
+            order = await booking.set_fulfillment(
+                order_id=result.order.id,
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                pickup=True,
+            )
+        except OrderFlowError as exc:
+            if exc.code in {ORDER_EXPIRED, STALE}:
+                await self._handle_lost_draft(session, contact, context)
+            return HandlerOutcome(
+                replies=[
+                    Reply(
+                        self._flow_error_text(locale, exc.code),
+                        self._reply_menu(locale),
+                    )
+                ]
+            )
+
+        context[CART_KEY] = [
+            {"product_id": str(item.product_id), "units": item.units}
+            for item in result.items
+        ]
+        context[DRAFT_KEY] = str(order.id)
+        context[DATE_KEY] = order.scheduled_date.isoformat()
+        context[FULFILLMENT_KEY] = "pickup"
+        context.pop(ZONE_KEY, None)
+        if not order.contact_phone:
+            await self._save(
+                session, contact, state=FlowState.ENTERING_PHONE, context=context
+            )
+            return HandlerOutcome(replies=self._phone_prompt(locale))
+        await self._save(
+            session, contact, state=FlowState.REVIEWING_DRAFT, context=context
+        )
+        review = await self._review_reply(session, locale, order, settings)
+        return HandlerOutcome(replies=[review])
 
     async def _ai_consent_callback(
         self,
@@ -2270,6 +2586,19 @@ class BotHandler:
                 )
             context[FULFILLMENT_KEY] = "pickup"
             context.pop(ZONE_KEY, None)
+            replies = self._maybe_done(locale, contact)
+            if not order.contact_phone:
+                # Самовывоз: без телефона сразу к предпросмотру не переходим.
+                await self._save(
+                    session,
+                    contact,
+                    state=FlowState.ENTERING_PHONE,
+                    context=context,
+                )
+                replies.extend(self._phone_prompt(locale))
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(), replies=replies
+                )
             settings = await BusinessSettingsRepository(session).get_flow_settings()
             await self._save(
                 session,
@@ -2277,7 +2606,6 @@ class BotHandler:
                 state=FlowState.REVIEWING_DRAFT,
                 context=context,
             )
-            replies = self._maybe_done(locale, contact)
             replies.append(await self._review_reply(session, locale, order, settings))
             return HandlerOutcome(
                 callback_answer=CallbackAnswer(), replies=replies
@@ -2363,6 +2691,18 @@ class BotHandler:
         # review:submit
         try:
             draft = await self._draft_or_error(session, contact, context)
+            if not draft.contact_phone:
+                # Страховка: без телефона заказ не отправляем, просим контакт.
+                await self._save(
+                    session,
+                    contact,
+                    state=FlowState.ENTERING_PHONE,
+                    context=context,
+                )
+                return HandlerOutcome(
+                    callback_answer=CallbackAnswer(),
+                    replies=self._phone_prompt(locale),
+                )
             order = await self._booking(session).submit_order(
                 order_id=draft.id,
                 customer_id=contact.customer_id,
@@ -2513,6 +2853,10 @@ class BotHandler:
                     ),
                 ]
             )
+        contact_lines = self._review_contact_lines(locale, order)
+        if contact_lines:
+            parts.append("")
+            parts.extend(contact_lines)
         parts.extend(
             [
                 "",
@@ -2524,6 +2868,36 @@ class BotHandler:
             "\n".join(parts),
             review_inline_keyboard(self._t, locale, is_delivery=is_delivery),
         )
+
+    def _review_contact_lines(self, locale: str, order: Any) -> list[str]:
+        """Телефон для связи и Telegram клиента в предпросмотре заказа."""
+        lines: list[str] = []
+        if order.contact_phone:
+            lines.append(
+                self._t.t(
+                    locale,
+                    "review.phone",
+                    phone=html.escape(str(order.contact_phone)),
+                )
+            )
+        username = order.contact_telegram_username
+        if username:
+            lines.append(
+                self._t.t(
+                    locale,
+                    "review.telegram",
+                    telegram=f"@{html.escape(str(username))}",
+                )
+            )
+        elif order.contact_telegram_user_id is not None:
+            lines.append(
+                self._t.t(
+                    locale,
+                    "contact.telegram_id",
+                    id=str(order.contact_telegram_user_id),
+                )
+            )
+        return lines
 
     # ---------- Язык ----------
 
@@ -2584,6 +2958,17 @@ class BotHandler:
                 Reply(
                     self._t.t(code, "location.actions_hint"),
                     location_actions_inline_keyboard(self._t, code),
+                ),
+            ]
+        elif contact.flow_state is FlowState.ENTERING_PHONE:
+            replies = [
+                Reply(
+                    self._t.t(code, "language.changed"),
+                    contact_request_keyboard(self._t.t(code, "contact.button")),
+                ),
+                Reply(
+                    self._t.t(code, "contact.ask"),
+                    contact_request_keyboard(self._t.t(code, "contact.button")),
                 ),
             ]
         else:

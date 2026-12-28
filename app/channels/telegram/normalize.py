@@ -12,10 +12,22 @@ from aiogram.types import CallbackQuery, Message, Update
 from app.channels.base import (
     CALLBACK_TOKEN_PREFIX,
     ChannelType,
+    ContactInfo,
     EventType,
     InboundEvent,
     Location,
 )
+
+
+def _extract_contact(message: Message) -> ContactInfo | None:
+    contact = message.contact
+    if contact is None or not contact.phone_number:
+        return None
+    return ContactInfo(
+        phone_number=contact.phone_number,
+        first_name=contact.first_name,
+        user_id=contact.user_id,
+    )
 
 
 def _extract_location(message: Message) -> Location | None:
@@ -45,11 +57,12 @@ def _strip_callback_token_prefix(data: str | None) -> str | None:
 
 def _message_event(update: Update, message: Message, *, edited: bool, bot_id: int) -> InboundEvent:
     location = _extract_location(message)
+    contact = _extract_contact(message)
     text = message.text
 
     if edited:
         event_type = EventType.MESSAGE_EDITED
-    elif location is not None or text is not None:
+    elif location is not None or contact is not None or text is not None:
         event_type = EventType.MESSAGE
     else:
         # Стикеры, фото, голосовые, документы, опросы и т. п.
@@ -69,6 +82,7 @@ def _message_event(update: Update, message: Message, *, edited: bool, bot_id: in
         text=text if event_type is not EventType.UNSUPPORTED else None,
         telegram_date=message.date,
         location=location if not edited else None,
+        contact=contact if not edited else None,
         is_private_chat=message.chat.type == "private",
         username=user.username if user is not None else None,
         first_name=user.first_name if user is not None else None,

@@ -5,7 +5,11 @@ from typing import Any
 from aiogram.types import Update
 
 from app.channels.base import EventType
-from app.channels.telegram.keyboards import location_request_keyboard, remove_keyboard
+from app.channels.telegram.keyboards import (
+    contact_request_keyboard,
+    location_request_keyboard,
+    remove_keyboard,
+)
 from app.channels.telegram.normalize import normalize_update
 
 BOT_ID = 123456789
@@ -56,6 +60,46 @@ def test_location_message_normalized_without_text() -> None:
     assert event.location.latitude == 30.04442
     assert event.location.longitude == 31.235712
     assert event.location.horizontal_accuracy is None
+
+
+def test_contact_message_normalized_without_text() -> None:
+    update = _update(
+        {
+            "update_id": 2,
+            "message": _base_message(
+                contact={
+                    "phone_number": "+201001234567",
+                    "first_name": "Aziz",
+                    "user_id": 555,
+                }
+            ),
+        }
+    )
+    event = normalize_update(update, bot_id=BOT_ID)
+    assert event is not None
+    assert event.event_type is EventType.MESSAGE
+    assert event.text is None
+    assert event.location is None
+    assert event.contact is not None
+    assert event.contact.phone_number == "+201001234567"
+    assert event.contact.first_name == "Aziz"
+    assert event.contact.user_id == 555
+
+
+def test_edited_contact_is_ignored() -> None:
+    update = _update(
+        {
+            "update_id": 2,
+            "edited_message": _base_message(
+                edit_date=1766500100,
+                contact={"phone_number": "+201001234567", "first_name": "Aziz"},
+            ),
+        }
+    )
+    event = normalize_update(update, bot_id=BOT_ID)
+    assert event is not None
+    assert event.event_type is EventType.MESSAGE_EDITED
+    assert event.contact is None
 
 
 def test_photo_is_unsupported() -> None:
@@ -156,3 +200,12 @@ def test_location_request_keyboard_shape() -> None:
         "resize_keyboard": True,
     }
     assert remove_keyboard() == {"remove_keyboard": True}
+
+
+def test_contact_request_keyboard_shape() -> None:
+    keyboard = contact_request_keyboard("Отправить контакт")
+    assert keyboard == {
+        "keyboard": [[{"text": "Отправить контакт", "request_contact": True}]],
+        "one_time_keyboard": True,
+        "resize_keyboard": True,
+    }

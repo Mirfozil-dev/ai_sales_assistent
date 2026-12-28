@@ -45,6 +45,11 @@ from app.domain.catalog.rules import qty_pieces as compute_qty_pieces
 from app.domain.common.money import ZERO, quantize_money
 from app.domain.common.timeutils import business_date, utc_now
 from app.domain.delivery.rules import LocationError, validate_location
+from app.domain.ordering.contact import (
+    normalize_first_name,
+    normalize_phone,
+    normalize_telegram_username,
+)
 from app.domain.ordering.errors import (
     CART_EMPTY,
     DATE_FULL,
@@ -57,6 +62,8 @@ from app.domain.ordering.errors import (
     MULTIPLE_OF_4,
     ORDER_EXPIRED,
     ORDERS_PAUSED,
+    PHONE_INVALID,
+    PHONE_REQUIRED,
     PRODUCT_UNAVAILABLE,
     STALE,
     OrderFlowError,
@@ -743,6 +750,38 @@ class BookingService:
         await self.session.flush()
         return order
 
+    async def set_contact(
+        self,
+        *,
+        order_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        phone: str,
+        telegram_user_id: int | None = None,
+        telegram_username: str | None = None,
+        telegram_first_name: str | None = None,
+    ) -> Order:
+        """Сохранить в черновике телефон для связи и снимок Telegram-профиля."""
+        now = self._now()
+        normalized_phone = normalize_phone(phone)
+        if normalized_phone is None:
+            raise OrderFlowError(PHONE_INVALID)
+        order = await self._lock_draft(
+            order_id=order_id,
+            customer_id=customer_id,
+            conversation_id=conversation_id,
+        )
+        order.contact_phone = normalized_phone
+        order.contact_telegram_user_id = telegram_user_id
+        order.contact_telegram_username = normalize_telegram_username(
+            telegram_username
+        )
+        order.contact_telegram_first_name = normalize_first_name(telegram_first_name)
+        order.version += 1
+        order.updated_at = now
+        await self.session.flush()
+        return order
+
     async def submit_order(
         self,
         *,
@@ -805,6 +844,8 @@ class BookingService:
 
         if order.fulfillment_type is None:
             raise OrderFlowError(FULFILLMENT_REQUIRED)
+        if not order.contact_phone:
+            raise OrderFlowError(PHONE_REQUIRED)
         if order.fulfillment_type is FulfillmentType.PICKUP:
             order.delivery_zone_id = None
             order.delivery_zone_name = None

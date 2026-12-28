@@ -20,6 +20,7 @@ from app.db.models.admins import AdminUser
 from app.db.models.common import utc_now
 from app.db.models.ordering import Order, OrderItem, OrderNote
 from app.db.repositories.admin_users import AdminUserRepository
+from app.db.repositories.customers import CustomerRepository
 from app.db.repositories.delivery import DeliveryRepository
 from app.db.repositories.orders import OrderRepository
 from app.db.repositories.settings import BusinessSettingsRepository
@@ -107,6 +108,10 @@ class OrderCardData:
     zone_code: str | None
     zone_name: str | None
     estimate: Decimal | None
+    contact_phone: str | None = None
+    contact_telegram_user_id: int | None = None
+    contact_telegram_username: str | None = None
+    contact_telegram_first_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +235,20 @@ async def load_order_card(
                 estimate = await DeliveryRepository(session).get_active_estimate(
                     zone.id, now=now
                 )
+    customer = await CustomerRepository(session).get_by_id(order.customer_id)
+    contact_phone = order.contact_phone
+    contact_user_id = order.contact_telegram_user_id
+    contact_username = order.contact_telegram_username
+    contact_first_name = order.contact_telegram_first_name
+    if customer is not None:
+        # Для заказов, созданных до появления снимка контакта, показываем
+        # актуальный Telegram-профиль клиента из customers.
+        if contact_user_id is None:
+            contact_user_id = customer.telegram_user_id
+        if contact_username is None:
+            contact_username = customer.username
+        if contact_first_name is None:
+            contact_first_name = customer.first_name
     return OrderCardData(
         order=order,
         items=items,
@@ -238,6 +257,10 @@ async def load_order_card(
         zone_code=zone_code,
         zone_name=zone_name,
         estimate=estimate,
+        contact_phone=contact_phone,
+        contact_telegram_user_id=contact_user_id,
+        contact_telegram_username=contact_username,
+        contact_telegram_first_name=contact_first_name,
     )
 
 

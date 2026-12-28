@@ -66,6 +66,10 @@ class Order(Base):
         CheckConstraint("total IS NULL OR total >= 0", name="total_non_negative"),
         CheckConstraint("version >= 0", name="version_non_negative"),
         CheckConstraint(
+            "contact_phone IS NULL OR length(contact_phone) BETWEEN 7 AND 16",
+            name="contact_phone_length",
+        ),
+        CheckConstraint(
             "delivery_lat IS NULL OR (delivery_lat BETWEEN -90 AND 90)",
             name="delivery_lat_range",
         ),
@@ -185,6 +189,12 @@ class Order(Base):
     currency: Mapped[str] = mapped_column(
         String(3), nullable=False, default="EGP", server_default="EGP"
     )
+    # Снимок контакта клиента на момент оформления: телефон для связи и
+    # Telegram-профиль, чтобы администратор видел, кто оформил заказ.
+    contact_phone: Mapped[str | None] = mapped_column(String(32))
+    contact_telegram_user_id: Mapped[int | None] = mapped_column(BigInteger)
+    contact_telegram_username: Mapped[str | None] = mapped_column(String(64))
+    contact_telegram_first_name: Mapped[str | None] = mapped_column(String(255))
     subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     delivery_fee: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     total: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))

@@ -114,6 +114,16 @@
 | `location.change` | Lokatsiyani o‘zgartirish | Изменить локацию | Change location | تغيير الموقع |
 | `location.actions_hint` | Davom etish uchun lokatsiyani yuboring. Quyidagi tugmalar — orqaga qaytish yoki bekor qilish uchun. | Отправьте геолокацию, чтобы продолжить. Кнопки ниже — вернуться назад или отменить. | Send your location to continue. Use the buttons below to go back or cancel. | أرسل موقعك للمتابعة. استخدم الأزرار أدناه للرجوع أو الإلغاء. |
 
+### Телефон и контакт
+
+| Ключ | uz | ru | en | ar |
+|---|---|---|---|---|
+| `contact.ask` | Quyidagi tugma orqali telefon raqamingizni yuboring yoki xabar qilib yozing — menejer buyurtma bo‘yicha siz bilan bog‘lanadi. | Отправьте номер телефона кнопкой ниже или напишите его сообщением — менеджер свяжется с вами по заказу. | Send your phone number with the button below or type it in a message — the manager will contact you about the order. | أرسل رقم هاتفك عبر الزر أدناه أو اكتبه في رسالة — سيتواصل معك المدير بخصوص الطلب. |
+| `contact.button` | Kontaktni yuborish | Отправить контакт | Send contact | إرسال جهة الاتصال |
+| `contact.foreign` | Bu boshqa odamning kontakti. O‘z raqamingizni quyidagi tugma orqali yuboring yoki xabar qilib yozing. | Это чужой контакт. Отправьте свой номер кнопкой ниже или напишите его сообщением. | This contact belongs to someone else. Send your own number with the button below or type it in a message. | جهة الاتصال هذه تعود لشخص آخر. أرسل رقمك عبر الزر أدناه أو اكتبه في رسالة. |
+| `contact.invalid` | Raqamni aniqlab bo‘lmadi. Telefonni quyidagi tugma orqali yuboring yoki raqamni kiriting (7–15 raqam, + bilan bo‘lishi mumkin). | Не удалось распознать номер. Отправьте телефон кнопкой ниже или введите номер (7–15 цифр, можно с +). | Could not recognize the number. Send your phone with the button below or type it (7–15 digits, + allowed). | تعذّر التعرف على الرقم. أرسل هاتفك عبر الزر أدناه أو اكتبه (7–15 رقمًا، ويمكن استخدام +). |
+| `contact.telegram_id` | Telegram ID: {id} | Telegram ID: {id} | Telegram ID: {id} | معرّف تيليجرام: {id} |
+
 ## 6. Резюме, отправка и подтверждение
 
 | Ключ | uz | ru | en | ar |
@@ -132,6 +142,8 @@
 | `review.pending_note` | Buyurtma hali tasdiqlanmagan: uni administrator tekshiradi. | Заказ предварительный и ждёт подтверждения администратора. | This order is preliminary and awaits administrator approval. | الطلب مبدئي وبانتظار موافقة المسؤول. |
 | `review.today_stock_tag` | bugungi sharbat | сок на сегодня | juice today | عصير اليوم |
 | `review.location_line` | Lokatsiya: {lat}, {lng} | Геолокация: {lat}, {lng} | Location: {lat}, {lng} | الموقع: {lat}, {lng} |
+| `review.phone` | Telefon: {phone} | Телефон: {phone} | Phone: {phone} | الهاتف: {phone} |
+| `review.telegram` | Telegram: {telegram} | Telegram: {telegram} | Telegram: {telegram} | تيليجرام: {telegram} |
 | `review.submit` | Tekshiruvga yuborish | Отправить на проверку | Send for review | إرسال للمراجعة |
 | `review.edit` | Savatni o‘zgartirish | Изменить корзину | Edit cart | تعديل السلة |
 | `flow.cancelled` | Buyurtma bekor qilindi. Savat tozalandi. | Заказ отменён. Корзина очищена. | Order cancelled. Your cart has been cleared. | تم إلغاء الطلب. تم تفريغ سلتك. |
@@ -174,6 +186,7 @@
 | `support.contact` | Operator bilan bog‘lanish | Связаться с оператором | Contact an operator | التواصل مع موظف |
 | `support.human_mode` | Suhbatni operator yuritmoqda. | Диалог ведёт оператор. | An operator is handling this chat. | يتولى موظف هذه المحادثة. |
 | `error.stale_button` | Tugma eskirgan. Menyuni qaytadan oching. | Кнопка устарела. Откройте меню заново. | This button has expired. Please open the menu again. | انتهت صلاحية هذا الزر. يرجى فتح القائمة مرة أخرى. |
+| `error.phone_required` | Aloqa uchun telefon raqamini ko‘rsating: buyurtmani tasdiqlash uchun kerak. | Укажите телефон для связи: он нужен, чтобы подтвердить заказ. | Provide a contact phone number: it is needed to confirm the order. | أدخل رقم هاتف للتواصل: فهو مطلوب لتأكيد الطلب. |
 | `error.multiple_of_4` | Samsa miqdori 4 ga karra bo‘lishi kerak. | Количество самсы должно быть кратно 4 шт. | The quantity of samosa must be a multiple of 4 pcs. | يجب أن تكون كمية السمبوسة من مضاعفات 4 قطع. |
 | `error.text_only` | Iltimos, matn yuboring yoki tugmalardan foydalaning. | Пришлите текст или пользуйтесь кнопками. | Please send text or use the buttons. | يرجى إرسال نص أو استخدام الأزرار. |
 | `error.ai_unavailable` | AI vaqtincha mavjud emas. Buyurtmani tugmalar orqali davom ettirishingiz yoki operatorni chaqirishingiz mumkin. | AI временно недоступен. Можно оформить заказ кнопками или позвать оператора. | AI is temporarily unavailable. You can order using the buttons or contact an operator. | الذكاء الاصطناعي غير متاح مؤقتًا. يمكنك الطلب عبر الأزرار أو التواصل مع موظف. |
@@ -244,6 +257,9 @@
 | `admin.delivery.reason` | Narx sababi yoki izohi | Причина или комментарий к цене | Reason or comment for the fee | سبب الرسوم أو تعليق |
 | `admin.delivery.quote_required` | Avval yetkazib berish narxini va sababini kiriting — aks holda buyurtmani tasdiqlab bo‘lmaydi. | Сначала укажите стоимость доставки и причину — без этого заказ нельзя одобрить. | Enter the delivery fee and a reason first — the order cannot be approved without them. | أدخل رسوم التوصيل والسبب أولًا — لا يمكن الموافقة على الطلب بدونهما. |
 | `admin.order.location` | Mijoz lokatsiyasi | Геолокация клиента | Customer location | موقع العميل |
+| `admin.order.contact` | Mijoz kontakti | Контакты клиента | Customer contact | بيانات اتصال العميل |
+| `admin.order.phone` | Telefon: {phone} | Телефон: {phone} | Phone: {phone} | الهاتف: {phone} |
+| `admin.order.telegram` | Telegram: {telegram} | Telegram: {telegram} | Telegram: {telegram} | تيليجرام: {telegram} |
 | `admin.order.open_map` | Xaritada ochish | Открыть на карте | Open in maps | فتح على الخريطة |
 | `admin.order.fee_pending` | Yetkazib berish narxi belgilanmagan | Цена доставки не назначена | Delivery fee not set | لم يتم تحديد رسوم التوصيل |
 | `admin.order.approve` | Tasdiqlash | Одобрить | Approve | موافقة |
@@ -557,7 +573,7 @@
 
 | Порядок | `key` | Категория | Вопрос (ru) | О чём ответ |
 |---|---|---|---|---|
-| 10 | `how_to_order` | Заказ | Как сделать заказ в боте? | Пошагово: `/start`, «Заказать» или `/order`, товар и количество, корзина, дата, способ получения, геолокация, «Отправить на проверку», «Окончательные условия» и «Принять»; оплата наличными; `/cancel`. |
+| 10 | `how_to_order` | Заказ | Как сделать заказ в боте? | Пошагово: `/start`, «Заказать» или `/order`, товар и количество, корзина, дата, способ получения, геолокация (для доставки), телефон для связи кнопкой «Отправить контакт» или текстом (телефон и Telegram видны в предпросмотре и у менеджера), «Отправить на проверку», «Окончательные условия» и «Принять»; оплата наличными; старт заказа свободным текстом («хочу самсу с курицей самовывоз») сразу ведёт к шагу телефона и предпросмотру; `/cancel`. |
 | 15 | `products` | Товары | Какие товары есть в меню и как они продаются? | Три товара: самса с говядиной и с курицей (ручная лепка, упаковка 4 шт.), домашний томатный сок (1 л); карточка товара, «−»/«+», «Добавить в корзину», «Заказать» или `/order`. |
 | 20 | `bot_menu_and_commands` | Общее | Как пользоваться ботом и какие есть команды? | Только личный чат; постоянное меню («Заказать», «Язык», «Помощь»; «Мои заказы» и «О нас» — заглушки); команды `/start`, `/menu`, `/order`, `/cancel`, `/language`, `/help`, `/privacy`, `/support`; `/menu` сбрасывает черновик, но сохраняет корзину; вложения вне чата с оператором не обрабатываются. |
 | 30 | `change_language` | Язык | Как сменить язык общения в боте? | Кнопка «Язык» или `/language`, четыре языка (O‘zbekcha, Русский, English, العربية); язык сохраняется за клиентом; смена языка не отменяет заказ и не очищает корзину. |

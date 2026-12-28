@@ -57,6 +57,11 @@ NON_LABEL_QUOTES = frozenset(
         "ماذا لديكم؟",
         "أريد عبوتين من السمبوسة باللحم البقري",
         "كم لترًا من العصير متاح اليوم؟",
+        # Примеры фраз для самовывоза из свободного текста (how_to_order).
+        "tovuqli samsa olib ketish uchun",
+        "хочу самсу с курицей самовывоз",
+        "I want chicken samosa for pickup",
+        "أريد سمبوسة بالدجاج للاستلام من الفرع",
         "uyg‘onishi",
         "просыпаться",
         "waking up",

@@ -5,8 +5,9 @@ inline-кнопок главного меню в сообщениях нет. In
 для выбора языка и действий внутри сценария (каталог, корзина, календарь,
 согласие/политика, поддержка, админка). Старые callback-данные ``menu:*`` и
 ``nav:menu`` из ранее отправленных сообщений продолжают обрабатываться
-обработчиком, но новые клавиатуры их не содержат. Reply-клавиатура геолокации
-используется только на шаге адреса (``entering_location``).
+обработчиком, но новые клавиатуры их не содержат. Временная reply-клавиатура
+геолокации используется только на шаге адреса (``entering_location``),
+контакта — только на шаге телефона (``entering_phone``).
 """
 
 from __future__ import annotations
@@ -135,6 +136,20 @@ def location_request_keyboard(button_text: str) -> dict[str, Any]:
     """
     return {
         "keyboard": [[{"text": button_text, "request_location": True}]],
+        "one_time_keyboard": True,
+        "resize_keyboard": True,
+    }
+
+
+def contact_request_keyboard(button_text: str) -> dict[str, Any]:
+    """Временная reply-клавиатура с одной кнопкой «Отправить контакт».
+
+    ``request_contact=True``, ``one_time_keyboard=True``, ``resize_keyboard=True``.
+    Используется только на шаге телефона (``entering_phone``); номер можно
+    также написать обычным текстом.
+    """
+    return {
+        "keyboard": [[{"text": button_text, "request_contact": True}]],
         "one_time_keyboard": True,
         "resize_keyboard": True,
     }
