@@ -43,8 +43,10 @@ from app.db.models.customers import (
 )
 from app.db.models.ordering import Order, OrderStatusHistory, SupportTicket
 from app.db.repositories.admin_users import AdminUserRepository
+from app.db.repositories.conversations import ConversationRepository
 from app.db.repositories.orders import OrderRepository
 from app.db.session import Database
+from app.domain.conversations.states import FlowState
 from app.domain.ordering.statuses import ActorType, OrderStatus
 from app.services.maintenance import MaintenanceService, TickReport
 from app.web.internal import router as internal_router
@@ -691,6 +693,40 @@ async def test_order_repository_expire_overdue_is_idempotent(clean_db: Database)
     order = await _get_order(clean_db, order_id)
     assert order.status is OrderStatus.EXPIRED
     assert order.version == 1
+
+
+async def test_expire_overdue_resets_awaiting_admin_conversation(
+    clean_db: Database,
+) -> None:
+    """После истечения заказа диалог выходит из ожидания, чтобы AI снова отвечал."""
+    customer_id, conversation_id = await _seed_conversation(clean_db, chat_id=7004)
+    await _seed_order(
+        clean_db,
+        customer_id=customer_id,
+        conversation_id=conversation_id,
+        number="ORD-AWAIT",
+        status=OrderStatus.PENDING_ADMIN_APPROVAL,
+        reservation_expires_at=FIXED_NOW - timedelta(minutes=1),
+        created_at=FIXED_NOW - timedelta(minutes=30),
+        pickup=True,
+    )
+    async with clean_db.session_factory() as session:
+        await ConversationRepository(session).save_flow(
+            conversation_id,
+            flow_state=FlowState.AWAITING_ADMIN_APPROVAL,
+            context={},
+        )
+        await session.commit()
+
+    async with clean_db.session_factory() as session:
+        expired = await OrderRepository(session).expire_overdue(FIXED_NOW)
+        await session.commit()
+        assert len(expired) == 1
+
+    async with clean_db.session_factory() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        assert conversation is not None
+        assert conversation.flow_state is FlowState.IDLE
 
 
 def test_internal_tick_endpoint_runs_service_and_hides_failures() -> None:

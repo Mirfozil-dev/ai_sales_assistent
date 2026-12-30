@@ -17,6 +17,7 @@ from app.db.models.calendar import (
     PreorderCalendar,
     ProductDailyStock,
 )
+from app.db.models.conversations import Conversation
 from app.db.models.ordering import (
     Order,
     OrderItem,
@@ -26,6 +27,7 @@ from app.db.models.ordering import (
 )
 from app.domain.common.money import ZERO
 from app.domain.common.timeutils import business_timezone
+from app.domain.conversations.states import FlowState
 from app.domain.ordering.statuses import (
     ORDER_CURRENCY,
     RESERVING_ORDER_STATUSES,
@@ -524,6 +526,7 @@ class OrderRepository:
         автоматически: истёкший заказ больше не попадает в активные.
         """
         expired_ids: list[uuid.UUID] = []
+        expired_conversation_ids: set[uuid.UUID] = set()
         for status in RESERVING_STATUSES:
             stmt = (
                 update(Order)
@@ -539,16 +542,18 @@ class OrderRepository:
                     version=Order.version + 1,
                     updated_at=now,
                 )
-                .returning(Order.id)
+                .returning(Order.id, Order.conversation_id)
                 .execution_options(synchronize_session=False)
             )
             if order_id is not None:
                 stmt = stmt.where(Order.id == order_id)
             if date is not None:
                 stmt = stmt.where(Order.scheduled_date == date)
-            ids = list((await self.session.execute(stmt)).scalars().all())
-            if not ids:
+            rows = (await self.session.execute(stmt)).all()
+            if not rows:
                 continue
+            ids = [row.id for row in rows]
+            expired_conversation_ids.update(row.conversation_id for row in rows)
             await self.session.execute(
                 OrderStatusHistory.__table__.insert(),
                 [
@@ -564,7 +569,51 @@ class OrderRepository:
                 ],
             )
             expired_ids.extend(ids)
+        if expired_conversation_ids:
+            for conversation_id in expired_conversation_ids:
+                await self.reset_conversation_after_terminal(
+                    conversation_id=conversation_id, now=now
+                )
         return expired_ids
+
+    async def reset_conversation_after_terminal(
+        self, *, conversation_id: uuid.UUID, now: datetime
+    ) -> None:
+        """Вернуть диалог в IDLE после терминального исхода заказа.
+
+        Пока заказ ждёт администратора или подтверждения клиента, свободный
+        текст в диалоге не уходит в AI. Если заказ истёк/отклонён/отменён, а
+        других активных заказов в диалоге нет, снимаем этот барьер.
+        """
+        still_active = (
+            await self.session.execute(
+                select(Order.id)
+                .where(
+                    Order.conversation_id == conversation_id,
+                    Order.status.in_(RESERVING_STATUSES),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if still_active is not None:
+            return
+        await self.session.execute(
+            update(Conversation)
+            .where(
+                Conversation.id == conversation_id,
+                Conversation.flow_state.in_(
+                    (
+                        FlowState.AWAITING_ADMIN_APPROVAL,
+                        FlowState.AWAITING_CUSTOMER_ACCEPTANCE,
+                    )
+                ),
+            )
+            .values(
+                flow_state=FlowState.IDLE,
+                version=Conversation.version + 1,
+                updated_at=now,
+            )
+        )
 
     async def transition_status(
         self,

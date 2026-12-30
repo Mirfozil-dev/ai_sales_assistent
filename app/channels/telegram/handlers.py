@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.policy import PROVIDER_LABEL_KEYS, AiHandlerConfig
 from app.ai.redaction import contains_sensitive_data
 from app.channels.base import EventType, InboundEvent
-from app.channels.telegram.admin import AdminHandler
+from app.channels.telegram.admin import ADMIN_ORDER_ACTIONS, AdminHandler
 from app.channels.telegram.keyboards import (
     ai_add_options_inline_keyboard,
     calendar_inline_keyboard,
@@ -123,6 +123,7 @@ KNOWN_CLIENT_COMMANDS = frozenset(
 )
 AI_FREE_TEXT_STATES = frozenset({FlowState.IDLE, FlowState.BROWSING, FlowState.CART})
 AI_DECLINED_KEY = "ai_declined_version"
+CUSTOMER_ORDER_TOKEN_ACTIONS = frozenset({"order.accept", "order.decline"})
 AI_PROMPT_KEY = "ai_consent_prompt_version"
 MENU_SECTION_CALLBACKS = frozenset(
     {"menu:order", "menu:catalog", "menu:orders", "menu:support", "menu:about"}
@@ -1027,6 +1028,9 @@ class BotHandler:
         is_token = self._is_callback_token(token)
         if is_token and contact.admin is not None:
             # Админ работает в своём языке, даже если клиентский язык не выбран.
+            # Тот же Telegram-пользователь может быть и клиентом: клиентские
+            # токены (принятие/отказ финальных условий) нельзя отдавать в
+            # админский обработчик, иначе они сгорают как «устаревшие».
             admin_locale = contact.admin.locale
             if contact.handling_mode is HandlingMode.HUMAN:
                 return HandlerOutcome(
@@ -1035,13 +1039,23 @@ class BotHandler:
                         show_alert=True,
                     )
                 )
-            return await self._admin.handle_token(
-                session,
-                event,
-                contact,
+            found = await CallbackTokenRepository(session).find_valid(
                 token,
-                request_id=f"update:{event.update_id}",
+                customer_id=contact.customer_id,
+                conversation_id=contact.conversation_id,
+                now=self._now(),
             )
+            action = found.action if found is not None else None
+            if action in ADMIN_ORDER_ACTIONS:
+                return await self._admin.handle_token(
+                    session,
+                    event,
+                    contact,
+                    token,
+                    request_id=f"update:{event.update_id}",
+                )
+            if action not in CUSTOMER_ORDER_TOKEN_ACTIONS:
+                return HandlerOutcome(callback_answer=self._stale(admin_locale))
         if contact.admin is not None and self._admin.has_state(contact):
             contact = await self._admin.clear_state(session, contact)
         if contact.handling_mode is HandlingMode.HUMAN:

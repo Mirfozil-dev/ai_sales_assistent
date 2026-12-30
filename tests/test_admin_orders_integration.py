@@ -1996,3 +1996,74 @@ async def test_assign_order_service_rules_and_empty_picker(
         with pytest.raises(OrderAdminError) as op_list:
             await service.list_assignees(actor_admin_id=operator.id)
         assert op_list.value.code == ORDER_FORBIDDEN
+
+
+async def test_admin_ordering_as_customer_can_accept_own_order(
+    clean_db: Database,
+) -> None:
+    """Один Telegram-пользователь может быть и админом, и клиентом.
+
+    Кнопка принятия финальных условий в его клиентском заказе должна
+    обрабатываться как клиентская, а не сгорать в админском токен-обработчике.
+    """
+    t = get_translator()
+    messaging = FakeMessaging()
+    clock = Clock(FIXED_NOW)
+    processor = build_processor(clean_db, messaging, clock)
+    await seed_day(clean_db, TODAY)
+
+    owner, _owner_id, _owner_user = await owner_driver(clean_db, processor, messaging)
+    # Тот же чат оформляет заказ как клиент (owner остаётся администратором).
+    await owner.onboard("en")
+    await owner.cb("menu:order")
+    await owner.cb("cat:add:samosa_beef")
+    await owner.cb("cart:checkout")
+    await owner.cb(f"cal:pick:{TODAY.isoformat()}")
+    await owner.cb("ff:pickup")
+    contact_replies = await owner.contact("+201001234567")
+    assert t.t("en", "review.title") in contact_replies[-1].text
+    conversation = await get_conversation(clean_db, OWNER_ID)
+    order_id = uuid.UUID(str(conversation.context["draft_order_id"]))
+    replies, answers = await owner.cb("review:submit")
+    assert answers[0]["text"] is None
+    order = await get_order(clean_db, order_id)
+    assert order.status is OrderStatus.PENDING_ADMIN_APPROVAL
+
+    approve_token: str | None = None
+    for message in for_chat(replies, OWNER_ID):
+        if message.reply_markup is None:
+            continue
+        try:
+            approve_token = token_of(
+                message.reply_markup, t.t("ru", "admin.order.approve")
+            )
+            break
+        except AssertionError:
+            continue
+    assert approve_token is not None
+    replies, answers = await owner.cb(f"t:{approve_token}")
+    assert answers[0]["text"] is None
+    order = await get_order(clean_db, order_id)
+    assert order.status is OrderStatus.AWAITING_CUSTOMER_ACCEPTANCE
+
+    accept_token: str | None = None
+    for message in for_chat(replies, OWNER_ID):
+        if message.reply_markup is None:
+            continue
+        if t.t("en", "final.accept") in buttons(message.reply_markup).values():
+            accept_token = token_of(
+                message.reply_markup, t.t("en", "final.accept")
+            )
+            break
+    assert accept_token is not None
+    replies, answers = await owner.cb(f"t:{accept_token}")
+    assert answers[0]["text"] is None
+    assert any(
+        message.text == t.t("en", "order.confirmed")
+        for message in for_chat(replies, OWNER_ID)
+    )
+    order = await get_order(clean_db, order_id)
+    assert order.status is OrderStatus.CONFIRMED
+    conversation = await get_conversation(clean_db, OWNER_ID)
+    assert conversation.flow_state is FlowState.IDLE
+    assert conversation.context == {}

@@ -657,7 +657,8 @@ class OrderAdminService:
         ):
             raise OrderAdminError(ORDER_STALE)
         before = order_snapshot(order)
-        await OrderRepository(self.session).transition_status(
+        orders = OrderRepository(self.session)
+        await orders.transition_status(
             order,
             to_status=OrderStatus.REJECTED,
             actor_type=ActorType.ADMIN,
@@ -666,6 +667,9 @@ class OrderAdminService:
             now=now,
         )
         await self.session.flush()
+        await orders.reset_conversation_after_terminal(
+            conversation_id=order.conversation_id, now=now
+        )
         await self._audit(
             actor,
             "order.reject",
@@ -702,7 +706,8 @@ class OrderAdminService:
         ):
             raise OrderAdminError(ORDER_STALE)
         before = order_snapshot(order)
-        await OrderRepository(self.session).transition_status(
+        orders = OrderRepository(self.session)
+        await orders.transition_status(
             order,
             to_status=OrderStatus.CANCELLED,
             actor_type=ActorType.ADMIN,
@@ -711,6 +716,9 @@ class OrderAdminService:
             now=now,
         )
         await self.session.flush()
+        await orders.reset_conversation_after_terminal(
+            conversation_id=order.conversation_id, now=now
+        )
         await self._audit(
             actor,
             "order.cancel",
