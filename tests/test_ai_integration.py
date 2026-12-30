@@ -34,12 +34,13 @@ from app.channels.telegram.handlers import BotHandler
 from app.channels.telegram.keyboards import main_reply_keyboard
 from app.channels.telegram.webhook import WebhookProcessor
 from app.config import Settings
+from app.db.models.admins import AdminAuditLog
 from app.db.models.ai import AiInteraction, AiRuntimeState, AiUsageDaily
 from app.db.models.calendar import DailyCapacity, PreorderCalendar
 from app.db.models.catalog import KnowledgeEntry, KnowledgeTranslation, Product
 from app.db.models.conversations import Conversation
 from app.db.models.customers import CustomerConsent
-from app.db.models.ordering import Order
+from app.db.models.ordering import Order, SupportTicket, SupportTicketStatus
 from app.db.repositories.orders import OrderRepository
 from app.db.session import Database
 from app.domain.conversations.states import FlowState, HandlingMode
@@ -1284,13 +1285,12 @@ async def test_ai_social_intents_use_backend_templates_and_unknown_suggests_oper
     driver = Driver(processor, messaging, 8022)
     await driver.onboard("ru")
 
-    # Приветствие/благодарность/прощание/запрос оператора: AI только распознаёт
-    # интент, а ответ — локализованный шаблон backend; меню остаётся reply-клавиатурой.
+    # Приветствие/благодарность/прощание: AI только распознаёт интент, а ответ —
+    # локализованный шаблон backend; меню остаётся reply-клавиатурой.
     for intent, key in (
         ("greeting", "ai.greeting"),
         ("thanks", "ai.thanks"),
         ("goodbye", "ai.goodbye"),
-        ("operator", "ai.operator"),
     ):
         provider.extraction = ExtractionResult(intent=intent, confidence=0.95)
         replies = await driver.text(f"text-{intent}")
@@ -1310,7 +1310,53 @@ async def test_ai_social_intents_use_backend_templates_and_unknown_suggests_oper
     provider.extraction = ExtractionResult(intent="catalog", confidence=0.1)
     replies = await driver.text("что-то невнятное")
     assert replies[0].text == t.t("ru", "ai.not_understood")
-    assert len(provider.extract_calls) == 6
+    assert len(provider.extract_calls) == 5
+
+
+async def test_ai_operator_intent_opens_support_ticket_immediately(
+    clean_db: Database,
+) -> None:
+    t = get_translator()
+    messaging = FakeMessaging()
+    provider = RecordingProvider(
+        extraction=ExtractionResult(intent="operator", confidence=0.95)
+    )
+    processor = build_ai_processor(clean_db, messaging, [provider])
+    chat_id = 8023
+    driver = Driver(processor, messaging, chat_id)
+    await driver.onboard("ru")
+
+    replies = await driver.text("позови оператора")
+    assert len(replies) == 1
+    async with clean_db.session_factory() as session:
+        ticket = (await session.execute(select(SupportTicket))).scalar_one()
+        conversation = (
+            await session.execute(
+                select(Conversation).where(Conversation.external_chat_id == chat_id)
+            )
+        ).scalar_one()
+        audit = (
+            await session.execute(
+                select(AdminAuditLog).where(
+                    AdminAuditLog.entity_id == str(ticket.id)
+                )
+            )
+        ).scalars().all()
+
+    assert replies[0].text == t.t(
+        "ru", "support.ticket_opened", number=ticket.public_number
+    )
+    assert replies[0].reply_markup == main_reply_keyboard(t, "ru")
+    assert conversation.handling_mode is HandlingMode.HUMAN
+    assert conversation.flow_state is FlowState.SUPPORT
+    assert ticket.status is SupportTicketStatus.OPEN
+    assert [row.action for row in audit] == ["support.ticket.create"]
+
+    # Диалог уже в human: следующее сообщение не уходит в AI и не получает
+    # автоответа бота.
+    replies = await driver.text("алло")
+    assert replies == []
+    assert len(provider.extract_calls) == 1
 
 
 async def test_ai_invalid_product_or_schema_is_rejected_without_fallback(

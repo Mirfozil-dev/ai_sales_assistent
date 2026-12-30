@@ -52,6 +52,8 @@ class AiPendingRequest:
     consent_id: uuid.UUID
     customer_id: uuid.UUID
     conversation_id: uuid.UUID
+    bot_id: int
+    update_id: int
 
 
 # Допустимые способы получения, которые AI может вернуть в extraction.

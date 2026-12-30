@@ -183,7 +183,7 @@ Bu qanday ishlaydi:
 
 ## 9. Yordam va operator
 
-1. **Yordam** tugmasini bosing (yoki `/support` yuboring). Bot `T…` ko‘rinishidagi raqam bilan murojaat yaratadi: «Murojaat T… yaratildi. Operator shu chatda javob beradi.».
+1. **Yordam** tugmasini bosing, `/support` yuboring yoki botga yozing, masalan «operatorni chaqiring». Bot darhol `T…` ko‘rinishidagi raqam bilan murojaat yaratadi: «Murojaat T… yaratildi. Operator shu chatda javob beradi.».
 2. Suhbat operatorga o‘tadi. U suhbatni yuritayotganda:
    - bot buyurtmani boshlamaydi, buyruqlarni bajarmaydi va avtomatik javob bermaydi;
    - eski xabarlarning inline-tugmalari bosilganda «Suhbatni operator yuritmoqda.» ko‘rsatiladi va hech narsa o‘zgarmaydi; pastki menyu tugmalari bosilganda ular oddiy matn sifatida operatorga boradi;

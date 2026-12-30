@@ -488,6 +488,29 @@ class BotHandler:
         locale: str,
     ) -> HandlerOutcome:
         """Кнопка «Нужен человек» / ``/support``: тикет, human и уведомление админов."""
+        return await self._open_support_ticket(
+            session,
+            contact,
+            locale,
+            request_id=f"update:{event.update_id}",
+            bot_id=event.bot_id,
+        )
+
+    async def _open_support_ticket(
+        self,
+        session: AsyncSession,
+        contact: ContactContext,
+        locale: str,
+        *,
+        request_id: str,
+        bot_id: int,
+    ) -> HandlerOutcome:
+        """Создать/открыть обращение клиента и уведомить администраторов.
+
+        Используется кнопкой «Помощь», ``/support`` и AI-интентом ``operator``
+        («позови оператора»): клиент сразу получает номер обращения, диалог
+        переходит в ``human``, черновик заказа отменяется.
+        """
         await self._reset_flow(
             session,
             contact,
@@ -499,7 +522,7 @@ class BotHandler:
         opened = await service.open_ticket_for_client(
             customer_id=contact.customer_id,
             conversation_id=contact.conversation_id,
-            request_id=f"update:{event.update_id}",
+            request_id=request_id,
         )
         number = html.escape(opened.ticket.public_number, quote=False)
         outbox_keys: list[str] = []
@@ -508,7 +531,7 @@ class BotHandler:
                 session,
                 self._t,
                 ticket=opened.ticket,
-                bot_id=event.bot_id,
+                bot_id=bot_id,
                 now=self._now(),
             )
         return HandlerOutcome(
@@ -1442,6 +1465,8 @@ class BotHandler:
                 consent_id=consent.id,
                 customer_id=contact.customer_id,
                 conversation_id=contact.conversation_id,
+                bot_id=event.bot_id,
+                update_id=event.update_id,
             )
         )
 
@@ -1524,8 +1549,14 @@ class BotHandler:
                 replies=[Reply(self._t.t(locale, "ai.goodbye"), self._reply_menu(locale))]
             )
         if decision.kind == DECISION_OPERATOR:
-            return HandlerOutcome(
-                replies=[Reply(self._t.t(locale, "ai.operator"), self._reply_menu(locale))]
+            # «Позови оператора»: сразу создаём обращение (как «Помощь»/``/support``),
+            # переводим диалог в human и уведомляем администраторов.
+            return await self._open_support_ticket(
+                session,
+                contact,
+                locale,
+                request_id=f"update:{request.update_id}",
+                bot_id=request.bot_id,
             )
         if decision.kind == DECISION_NOT_UNDERSTOOD:
             return HandlerOutcome(
